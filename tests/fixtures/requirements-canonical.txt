@@ -1,0 +1,3 @@
+「迁移期间任何生产写入都要先在测试环境跑通」 — /project/sessions/s1.jsonl @ 2026-08-01T10:00Z
+「回滚步骤必须先写好再动手」 — /project/sessions/s1.jsonl @ 2026-08-01T10:05Z
+「新增的数据表都要有回滚脚本」 — /project/sessions/s2.jsonl @ 2026-08-02T09:00Z

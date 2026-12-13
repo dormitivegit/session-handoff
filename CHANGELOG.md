@@ -3,6 +3,40 @@
 Versions follow `CARRIER_VERSION`. Earlier versions were developed in a private working copy; this repository
 begins at 2.4.24. Every release here has passed the acceptance run described in `README.md`.
 
+## 2.11.3 — 2026-12-13
+
+Covers 2.7.0 through 2.11.3 (developed in the private working copy; summarised here).
+
+- SKILL.md rewritten from about 42 KB to about 21 KB. Rules kept, explanations moved out; the copyable receiver
+  opening now lives in SKILL.md and the outline points to it.
+- Two contract sentences that a compression pass dropped are back in SKILL.md: evidence sits with each load-bearing
+  claim (a separate evidence section alone does not satisfy this), and a handoff without the authority record
+  (adjudicated / authorized / not authorized / rejected) is not ready for a receiver. `tests/run_tests.py` now fails if
+  either sentence disappears, and fails again if the guarded list shrinks against git HEAD.
+- User requirements travel verbatim in `USER_REQUIREMENTS_VERBATIM=`, or as `USER_REQUIREMENTS_CANONICAL=<path>
+  sha256=<hex>` plus this window's new lines. New lint rule `requirements-carry` compares one edge (predecessor →
+  this handoff):
+  - quote missing → WARN; quote kept but its source or note changed → separate WARN (an interpretation was merged into
+    the record line);
+  - when the canonical file was updated in place, the predecessor's pinned revision is recovered from git history by
+    sha256 before comparing; if it cannot be recovered the comparison is reported as unverified;
+  - format problems (a line it cannot read, a quote with no per-line source) are a HINT with line numbers, not a WARN;
+    a quote without a source is still compared;
+  - accepted forms: record IDs before the quote, `@` directly before the source, the source on the next line starting
+    with `——`, labelled separator lines, whole-line notes, one note after the block field.
+- Method entries no longer need a 新增 / 继承 prefix to be read. Carrier resolution takes the first spelling in the
+  entry that resolves, then an absolute spelling elsewhere in the same file, before reporting a carrier as missing.
+- Corrections captured in a window are sorted: line-level ones stay in the handoff; ones about how to work with this
+  user on any workstream are also listed as `⇒ NOT_LANDED=待进跨线载体（用户定）` for the user to place.
+- Receiver receipt reduced to four fields (`HANDOFF_ID`, `RECEIVER_SESSION_OR_ROLE`, `SOT_CONFLICT`,
+  `OBSERVED_FAILURE_OR_GAIN`); the five yes/no fields were retired after a long run of receipts showed one value
+  94–98% of the time. Those outcomes are read from the receiving session's own record instead.
+- New lint rule `expectation-reading`: an expected value in a verification block needs an observed n/N reading.
+- Diagnostics never echo a matched secret (now also JWT, bearer tokens, webhook URLs); category and location only.
+- Readout: a file counts as read only when its body is visible in a tool result recorded after the opening; ties,
+  missing or inverted timestamps leave it unverified.
+- `--brief` lint output for routine self-checks (about 92% shorter on the fixture set).
+
 ## 2.6.1 — 2026-11-13
 
 - Readout fixes from an independent review of 2.6.0 (all four blocking findings reproduced before fixing):

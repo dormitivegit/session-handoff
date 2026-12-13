@@ -21,33 +21,20 @@ FINAL_AUTHORITY=
 
 ## Receiver Immediate Brief
 
-Lead with what to do, not what to avoid. Recommended compact shape:
-
-- **To the new session:** you are the receiver — verify the anchors, then start the cleared first action below; do not stop to ask for the task.
-- **Cleared first action (start now):** <single runnable action; mark "read-only / already authorized" when it is>
-- **Done when / Stop if:**
-- **Receiver mode:** EXECUTE_FIRST_ACTION | AWAIT_USER_DECISION
-- **Next-gate authorization:** AUTHORIZED | NOT_AUTHORIZED | USER_DECISION_REQUIRED
-- **Project / workstream:**
-- **Current node:**
-- **What this session completed:**
-- **Why the session is transitioning now:**
-- **Current authoritative state / SOT:** <state> — persistent SOT/charter file: <path or NONE>
-- **Current task for the next session:**
-- **Allowed / Not allowed / do not repeat:**
-- **Required files or sources:**
+Use the kernel once. Attach the first action's source, disconfirming check, done and stop branches there. Include task, role, cause of transition, constraints, current inputs and effects already observed. See §12 for activation.
 
 ## Delta from Predecessor (when a predecessor exists)
 
 ```text
 PREDECESSOR_HANDOFF_ID=
 NEW_SINCE_PREDECESSOR=
+  - change and a reproducible source
 AUTHORITY_OR_STATE_CHANGED=
 SUPERSEDED_OR_CORRECTED=
 UNCHANGED_CRITICAL_ANCHORS_CARRIED_BY_REFERENCE=
 ```
 
-With no predecessor, omit this section or write `NOT_APPLICABLE`. Never emit an empty shell table, and never treat a similarly named document as lineage.
+Provide a single .md path, using backticks for spaces. Keep receipts, seals and competing candidates out of this field. With no predecessor, omit this section or write `NOT_APPLICABLE`. Never emit an empty shell table, and never treat a similarly named document as lineage.
 
 ## Revalidation Boundary (long projects, or where repeat-verification risk exists)
 
@@ -62,10 +49,9 @@ This boundary must never block verification demanded by new evidence, an updated
 
 ## Window Altitude (candidate protocol, advisory)
 
-For a dual-channel / multi-window handoff, fill at window closure — a round missing these is recorded as not closed (definitions verbatim from the window-altitude protocol):
+For a dual-channel / multi-window handoff, fill at window closure; missing fields get a WARN, not a closure block — the protocol is a candidate (SKILL.md, advisory) (definitions verbatim from the window-altitude protocol):
 
 ```text
-
 L_CARRY        本窗口收口时抵达的层级（L0–L3）
 L2_MECHANISMS  本窗口已自主形成的 L2 机制清单（一行一条，可回锚）
 NEXT_FLOOR     下一窗口的**起步下限**——新窗口不得在此级以下重新论证
@@ -81,7 +67,7 @@ L2_MECHANISMS=
 NEXT_FLOOR=L2
 ```
 
-Cross-window progress (protocol verbatim): 进度 = L_CARRY(n+1) > L_CARRY(n)；相等 ⇒ 原地踏步，如实登记，不粉饰为「巩固」「夯实」；低于 NEXT_FLOOR 的产出除非推翻该级结论，否则记为**回退轮**。
+At L_CARRY=NEXT_FLOOR=L3 the scale saturates. Use a discriminating measure there. Otherwise, cross-window progress: 进度 = L_CARRY(n+1) > L_CARRY(n)；相等 ⇒ 原地踏步，如实登记，不粉饰为「巩固」「夯实」；低于 NEXT_FLOOR 的产出除非推翻该级结论，否则记为**回退轮**。
 
 The advisory lint warns — WARN tier only (re-adjudicate the ERROR tier when the protocol reaches its 3rd independent empirical and its §1 channel-count correction lands) — on missing fields in an altitude-scope handoff, out-of-set values, `NEXT_FLOOR` above `L_CARRY`, and `L_CARRY ≥ L2` without resolvable mechanism anchors.
 
@@ -110,7 +96,13 @@ UNLANDED_DIRECTIONS=
   Not checked: <the unindexed or unsearched remainder>
 ```
 
-The judgment surface must include the current window's session transcript (closure sweep step in `references/handoff-method.md` §2). `NONE` is legal only with the Checked / Not checked record — a bare `NONE` is a silent disclaimer and the lint warns on it; absence of entries itself is never verifiable.
+When permitted, the judgment surface includes the current transcript (closure sweep step in `references/handoff-method.md` §2). `NONE` is legal only with the Checked / Not checked record — a bare `NONE` is a silent disclaimer and the lint warns on it; absence of entries itself is never verifiable.
+
+## Method Increment · Evolution Kernel · Progress Axis
+
+- `METHOD_INCREMENT=` — numbered entries (A1 / B1 / C1 …) under the three categories; each ends with its exit (`⇒ G.N` or `NOT_LANDED=…`). Use the action, replacement, boundary and outcome from SKILL.md *Method increment*. Keep method text once.
+- `EVOLUTION_KERNEL` — K-items, each with an on-disk `.py` / `.sh` mechanism path, a recompute command, or a refutation command; within the item budget.
+- `PROGRESS_AXIS=` — the verbatim output of `scripts/handoff_readout.py`, pasted after the last edit; never written by hand.
 
 ## 1. Mission and Success Standard
 
@@ -146,6 +138,17 @@ List, where applicable: **ADJUDICATED**, **AUTHORIZED**, **NOT_AUTHORIZED**, **R
 
 Preserve important own-voice decisions and explain which model proposals were not adopted.
 
+Copy predecessor words and withdrawal records unchanged. Append this window's exact lines. For a large block use USER_REQUIREMENTS_CANONICAL=path sha256=hex with anchored lines in a versioned text file and just the delta in the block. Inline decisive conditions and give direct access to the source. Keep interpretation outside the block. One record per line, no internal blank lines. A quote may carry one balanced parenthetical note and an optional + 粘贴件《title》 before the dash. Preserve both and the source anchor. A line of two or more em dashes separates records, with or without a label between dash runs; a line that is wholly one parenthetical is a note. A record may start with an ID such as R12, and its source may follow @ directly or sit on the next line starting with ——. Unrecognized lines are reported as HINT with line numbers and need review.
+
+```text
+USER_REQUIREMENTS_VERBATIM=
+  「<the user's exact words>」 — <source> @ <timestamp>
+  ——
+  「<exact excerpt>」（节选，见原文） + 粘贴件《<title>》 — <source> @ <timestamp>
+  [解读] <producer's reading, only if needed — never inside the quote line>
+  删除：「<words being dropped>」 ⇐ 「<user's words dropping it>」 — <transcript path> @ <timestamp>
+```
+
 ## 6. Facts and Evidence
 
 For each load-bearing claim, give a resolvable source when available:
@@ -155,7 +158,7 @@ For each load-bearing claim, give a resolvable source when available:
 
 ### Recompute block (whenever this handoff carries volatile readings)
 
-State plainly that the values in the text are stale by default, then list the commands that regenerate each one:
+Volatile objects carry no value in the text (SKILL.md *Facts and evidence discipline*); list the command that reads each at consumption time. A value quoted as an observation is marked as-of with its time and is not inherited:
 
 > Values below are as-of-writing. Do not inherit them. Recompute with the commands in this block; if a command fails or returns something unaccounted for, that is a defect in this handoff.
 
@@ -207,13 +210,7 @@ Explain impact and recovery path. Do not manufacture risks for symmetry.
 
 ## 12. Copyable New-Session Opening (ship this with the handoff)
 
-Write a self-contained opening prompt tailored to the receiving role. It must put the receiver in receiver mode: *this is a handoff to act on, not reference material — verify the anchors, then run the cleared first action; return a HOLD/CONFLICT only if an anchor fails or the SOT is not unique; do not reply "please give me the task."* It names the handoff file, the task in one line, the boundaries, and whether the receiver must first report intake gaps.
-
-**One plan, one place.** The opening activates only the first authorized action and points to the handoff's single `CLEARED_FIRST_ACTION` by that name (e.g. *run item ① of `CLEARED_FIRST_ACTION`, then continue in its order; done and stop conditions are in the same field*). Do not copy the ordered steps, their done conditions, or a list of units into the opening: receivers execute the opening first, so a second copy of the plan is the one that gets followed, and any unit it drops is silently skipped. Load-bearing points the receiver is asked to restate are checks on understanding, not a second task list.
-
-It must also carry the **receipt duty**: one line telling the receiver to write a separate Receiver Outcome Receipt (see below) when its first work cycle ends or stops, naming the destination path. The receiving session reads this handoff and nothing else from this skill — a duty left in the skill files never reaches it.
-
-It must also carry the **method-use instruction** — same reason, same mechanism: *before a relevant action, pick one method with a source (from `METHOD_INCREMENT` or a cross-workstream knowledge base) and judge whether it applies here; refusing an inapplicable method is a correct outcome. After acting, record method → opportunity → action → result, plus a cost comparison if one exists. If no opportunity arose, write `待复用` rather than claiming the method worked.* Short prose is fine; do not add a field, a ledger, or a database.
+Use the opening in SKILL.md under Receiver activation and two authority axes. Ship it inside the handoff. Name the file, current task, permitted scope, any intake report, and actual receipt path. Refer to the single CLEARED_FIRST_ACTION. A newer veto stops the affected action. Recheck live authority before acting, asking or writing.
 
 ## Conditional Appendix — High-Risk / Irreversible Continuity
 
@@ -238,12 +235,7 @@ Include only when triggered:
 ```text
 HANDOFF_ID=
 RECEIVER_SESSION_OR_ROLE=
-STARTED_CORRECT_FIRST_ACTION=YES|NO
-REASKED_KNOWN_INFORMATION=YES|NO
-AUTHORITY_DRIFT=YES|NO
 SOT_CONFLICT=YES|NO
-UNNECESSARY_REVALIDATION=YES|NO
-CONTEXT_OVERLOAD=YES|NO
 OBSERVED_FAILURE_OR_GAIN=
 ```
 

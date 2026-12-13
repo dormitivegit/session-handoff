@@ -88,11 +88,60 @@ def strip_heredocs(cmd: str) -> str:
     return "\n".join(out)
 
 
+SUBST = "__SUBST__"
+
+
+def mask_substitutions(cmd: str) -> tuple[str, list[str]]:
+    out, bodies, i, quote, n = [], [], 0, None, len(cmd)
+    while i < n:
+        c = cmd[i]
+        if c == "\\" and quote != "'" and i + 1 < n:
+            out.append(cmd[i:i + 2]); i += 2; continue
+        if quote == "'":
+            out.append(c); quote = None if c == "'" else quote; i += 1; continue
+        if c == "'" and quote is None:
+            quote = "'"; out.append(c); i += 1; continue
+        if c == '"':
+            quote = None if quote == '"' else '"'; out.append(c); i += 1; continue
+        if cmd.startswith("$((", i):
+            out.append(c); i += 1; continue
+        if cmd.startswith("$(", i):
+            depth, j, q = 1, i + 2, None
+            while j < n and depth:
+                d = cmd[j]
+                if d == "\\" and q != "'":
+                    j += 2; continue
+                if q:
+                    q = None if d == q else q
+                elif d in "'\"":
+                    q = d
+                elif d == "(":
+                    depth += 1
+                elif d == ")":
+                    depth -= 1
+                j += 1
+            bodies.append(cmd[i + 2:j - 1] if depth == 0 else cmd[i + 2:]); out.append(SUBST); i = j; continue
+        if c == "`":
+            j = i + 1
+            while j < n and cmd[j] != "`":
+                j += 2 if cmd[j] == "\\" else 1
+            j = min(j, n)
+            bodies.append(cmd[i + 1:j]); out.append(SUBST); i = j + 1; continue
+        out.append(c); i += 1
+    return "".join(out), bodies
+
+
 def _walk(cmd: str):
     env: dict = {}
-    for k, (seg, sep) in enumerate(split_segments(strip_heredocs(cmd))):
-        stages = [stage_tokens(s, env) for s in split_pipeline(seg)]
-        yield k, sep, seg, [s for s in stages if s]
+    k = 0
+    pending = [strip_heredocs(cmd)]
+    while pending:
+        outer, bodies = mask_substitutions(pending.pop(0))
+        for seg, sep in split_segments(outer):
+            stages = [stage_tokens(s, env) for s in split_pipeline(seg)]
+            yield k, sep, seg, [s for s in stages if s]
+            k += 1
+        pending.extend(bodies)
 
 
 def _base(t: str) -> str:
@@ -150,9 +199,24 @@ FILTERS = ("tail", "head", "grep", "egrep", "fgrep", "tee", "cut", "sed", "awk",
 def pipe_filter_swallowed(cmd: str) -> tuple[int, int]:
     if re.search(r"pipefail|pipestatus|PIPESTATUS", cmd):
         return 0, 0
+    return _pfs(strip_heredocs(cmd))
+
+
+def _last_pipe(body: str) -> tuple[int, str]:
+    segs = [s for s, _sep in split_segments(mask_substitutions(body)[0]) if s.strip()]
+    st = [t for t in (stage_tokens(x, {}) for x in split_pipeline(segs[-1] if segs else "")) if t]
+    return len(st), (_base(st[-1][0]) if st else "")
+
+
+def _pfs(cmd: str) -> tuple[int, int]:
+    outer, bodies = mask_substitutions(cmd)
     o = v = 0
     prev = None
-    for _k, sep, seg, stages in _walk(cmd):
+    env: dict = {}
+    bi = 0
+    for seg, sep in split_segments(outer):
+        mine = bodies[bi:bi + seg.count(SUBST)]; bi += seg.count(SUBST)
+        stages = [t for t in (stage_tokens(x, env) for x in split_pipeline(seg)) if t]
         is_commit = any(len(t) > 1 and _base(t[0]) == "git" and "commit" in t[1:] for t in stages)
         swallow = bool(prev) and prev[1] >= 2 and prev[2] in FILTERS
         if _EXIT_READ.search(seg):
@@ -163,7 +227,13 @@ def pipe_filter_swallowed(cmd: str) -> tuple[int, int]:
             o += 1
             if swallow:
                 v += 1
-        prev = (sep, len(stages), _base(stages[-1][0]) if stages else "")
+        if not stages and mine:
+            prev = (sep,) + _last_pipe(mine[-1])
+        else:
+            prev = (sep, len(stages), _base(stages[-1][0]) if stages else "")
+    for b in bodies:
+        a, c = _pfs(b)
+        o += a; v += c
     return o, v
 
 

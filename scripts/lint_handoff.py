@@ -8,11 +8,12 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-CARRIER_VERSION = "2.6.1"
+CARRIER_VERSION = "2.11.3"
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 SKILL_ROOT_TOKEN = "$SKILL_ROOT"
@@ -52,6 +53,9 @@ SECRET_PATTERNS = [
     r"\bgh[pousr]_[A-Za-z0-9]{20,}\b",
     r"\bsk-[A-Za-z0-9_-]{20,}\b",
     r"(?i)\b(?:access[_-]?token|api[_-]?key|password)\s*[:=]\s*[\"']?[A-Za-z0-9_./+\-=]{12,}",
+    r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+    r"(?i)\bbearer[ \t]+[A-Za-z0-9._~+/=-]{20,}",
+    r"(?i)https?://hooks\.[a-z0-9.-]+/services/[A-Za-z0-9/_-]{16,}",
 ]
 
 ENUM_CLOSED_SETS: dict[str, tuple[str, ...]] = {
@@ -144,6 +148,9 @@ def _covered(spans: list[tuple[int, int]], start: int, end: int) -> bool:
 
 
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+REDACTED_OR_ENVELOPE_RE = re.compile(
+    r"^</?(?:REDACTED|redacted|已脱敏|system-reminder|task-notification|pasted_content|command-name|command-message|"
+    r"command-args|local-command-stdout|local-command-stderr|user-prompt-submit-hook)(?:\s[^>]*)?>$")
 
 
 def html_comment_spans(lines: list[str]) -> dict[int, list[tuple[int, int]]]:
@@ -162,9 +169,12 @@ def html_comment_spans(lines: list[str]) -> dict[int, list[tuple[int, int]]]:
     return out
 
 
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+
+
 def corpus_note(lines: list[str]) -> str:
     fenced = fenced_line_set(lines)
-    has_cjk = any("\u4e00" <= ch <= "\u9fff" for line in lines for ch in line)
+    has_cjk = any(_CJK.search(line) for line in lines)
     lang = "CJK+latin" if has_cjk else "latin"
     return f"{len(lines)} lines, {len(fenced)} fenced lines, {lang}"
 
@@ -177,6 +187,7 @@ def placeholder_rule(
     errors: list[str] = []
     hits: list[dict] = []
     action_counts: dict[str, int] = {}
+    action_lines: dict[str, list[int]] = {}
 
     for pid, pattern in PLACEHOLDER_PATTERNS:
         rx = re.compile(pattern, re.IGNORECASE)
@@ -185,15 +196,20 @@ def placeholder_rule(
                 hits.extend(_hit(line_no, m.start(), m.group(0), "fenced-code-block")
                             for m in rx.finditer(line))
                 continue
-            spans = inline_span_spans(line)
-            angles = angle_span_spans(line)
+            spans = None
             for m in rx.finditer(line):
+                if spans is None:
+                    spans = inline_span_spans(line)
+                    angles = angle_span_spans(line)
                 start, end = m.span()
                 if _covered(spans, start, end):
                     hits.append(_hit(line_no, start, m.group(0), "inline-code-span"))
                     continue
                 if _covered(comments.get(line_no, []), start, end):
                     hits.append(_hit(line_no, start, m.group(0), "html-comment"))
+                    continue
+                if pid == "angle-slot" and REDACTED_OR_ENVELOPE_RE.match(m.group(0)):
+                    hits.append(_hit(line_no, start, m.group(0), "redacted-or-envelope"))
                     continue
                 if pid in NOUN_PATTERN_IDS:
                     if not _covered(angles, start, end):
@@ -211,10 +227,13 @@ def placeholder_rule(
                         continue
                 hits.append(_hit(line_no, start, m.group(0), "action"))
                 action_counts[pid] = action_counts.get(pid, 0) + 1
+                action_lines.setdefault(pid, []).append(line_no + 1)
 
     for pid, pattern in PLACEHOLDER_PATTERNS:
         if action_counts.get(pid):
-            errors.append(f"unresolved placeholder detected: {pattern}")
+            ln = action_lines.get(pid, [])
+            errors.append(f"unresolved placeholder detected: {pattern} (line {', '.join(map(str, ln[:8]))}"
+                          f"{' …' if len(ln) > 8 else ''})")
 
     action_total = sum(action_counts.values())
     suppressed = len(hits) - action_total
@@ -246,8 +265,8 @@ def secret_rule(text: str, corpus: str) -> tuple[list[str], RuleRead]:
         rx = re.compile(pattern)
         for line_no, line in enumerate(lines):
             for m in rx.finditer(line):
-                hits.append(_hit(line_no, m.start(), m.group(0), "credential-syntax"))
-                errors.append(f"possible exposed secret detected: {pattern}")
+                hits.append(_hit(line_no, m.start(), "[redacted]", "credential-syntax"))
+                errors.append(f"possible exposed secret detected at line {line_no + 1}, column {m.start() + 1}")
     if errors:
         decision = f"ERROR emitted: {len(errors)} credential-syntax hit(s)"
     elif hits:
@@ -267,6 +286,7 @@ def secret_rule(text: str, corpus: str) -> tuple[list[str], RuleRead]:
 def enum_rule(lines: list[str], key: str, allowed: tuple[str, ...], corpus: str) -> tuple[list[str], RuleRead]:
     warnings: list[str] = []
     hits: list[dict] = []
+    active = set()
     line_re = re.compile(rf"\b{key}\s*[=:]\s*(.*)")
     for line_no, line in enumerate(lines):
         m = line_re.search(line)
@@ -280,6 +300,8 @@ def enum_rule(lines: list[str], key: str, allowed: tuple[str, ...], corpus: str)
                 f"enum field {key} has an empty value; closed set is {{{', '.join(allowed)}}}"
             )
             continue
+        if key in ("RECEIVER_MODE", "NEXT_GATE_AUTHORIZATION") and not line[:m.start()].strip(" -*\t"):
+            active.update(t for t in tokens if t in allowed)
         for token in tokens:
             in_set = token in allowed
             hits.append(_hit(line_no, m.start(1), token, "in-set" if in_set else "OUT-OF-SET"))
@@ -289,7 +311,10 @@ def enum_rule(lines: list[str], key: str, allowed: tuple[str, ...], corpus: str)
                     f"{{{', '.join(allowed)}}}; review whether this is adapted wording "
                     "or an unreadable receiver mode / gate state"
                 )
-    if warnings:
+    if len(active) > 1:
+        warnings.append(f"conflicting {key} declarations: choose one current value, label historical examples")
+        decision = f"WARN emitted: {len(warnings)} invalid or conflicting declaration(s)"
+    elif warnings:
         decision = f"WARN emitted: {len(warnings)} out-of-set/empty value(s)"
     elif hits:
         decision = f"no warning: {len(hits)} value(s), all inside the closed set"
@@ -306,6 +331,9 @@ def enum_rule(lines: list[str], key: str, allowed: tuple[str, ...], corpus: str)
     return warnings, read
 
 
+_KEYWORD_FLAGS = re.IGNORECASE | re.MULTILINE
+
+
 def keyword_rule(
     rule_id: str,
     searched: list[str],
@@ -318,7 +346,7 @@ def keyword_rule(
     hits: list[dict] = []
     present = False
     for pattern in patterns:
-        rx = re.compile(pattern, re.IGNORECASE | re.MULTILINE)
+        rx = re.compile(pattern, _KEYWORD_FLAGS)
         for line_no, line in enumerate(lines):
             m = rx.search(line)
             if m:
@@ -810,29 +838,25 @@ def volatile_enumeration_rule(
     return warnings, read
 
 
-CONCRETIZATION_ENTRY_RE = re.compile(r"^\s*(新增|继承|退役)\s+([A-Z]-?\d+)\b")
+METHOD_ENTRY_RE = re.compile(r"^\s*(?:(新增|新立|继承|退役)\s+)?([A-Z]-?\d+)(?=\s|$|[:：.、])")
 CONCRETIZATION_CARRIER_RE = re.compile(r"(?:\$SKILL_ROOT/)?[~/\w.\-]+\.(?:py|sh)\b")
-CONCRETIZATION_SECTION_RE = re.compile(r"METHOD_INCREMENT")
+CONCRETIZATION_SECTION_RE = re.compile(r"(?<![A-Z0-9_])METHOD_INCREMENT(?![A-Z0-9_])")
 MD_HEADING_RE = re.compile(r"^(#{1,6})\s*\S")
 
 
 def _method_increment_span(lines: list[str]) -> "tuple[int, int] | None":
-    start = None
-    for idx, line in enumerate(lines):
-        if line.startswith("#") and CONCRETIZATION_SECTION_RE.search(line):
-            start = idx
-            break
-    if start is None:
-        for idx, line in enumerate(lines):
-            if CONCRETIZATION_SECTION_RE.match(line.lstrip()) and "=" in line:
-                start = idx
-                break
+    start = next((i for i, line in enumerate(lines)
+                  if re.match(r"^\s*METHOD_INCREMENT\s*=", line)
+                  or (line.startswith("#") and CONCRETIZATION_SECTION_RE.search(line))), None)
     if start is None:
         return None
     head = MD_HEADING_RE.match(lines[start])
     start_level = len(head.group(1)) if head else 2
     end, closed_by = len(lines), "end-of-file"
     for idx in range(start + 1, len(lines)):
+        if re.match(r"^(?!METHOD_INCREMENT\s*=)[A-Z][A-Z0-9_]{3,}\s*=", lines[idx]):
+            end, closed_by = idx, "next field: " + lines[idx].split("=", 1)[0]
+            break
         m = MD_HEADING_RE.match(lines[idx])
         if not m or CONCRETIZATION_SECTION_RE.search(lines[idx]):
             continue
@@ -924,7 +948,7 @@ def concretization_rate_rule(
     current_id = None
     current: list[str] = []
     for line in lines[start:end]:
-        m = CONCRETIZATION_ENTRY_RE.match(line)
+        m = METHOD_ENTRY_RE.match(line)
         if m:
             if current_id is not None:
                 blocks.append((current_id, current))
@@ -944,24 +968,43 @@ def concretization_rate_rule(
     anchored = 0
     missing_names: list[str] = []
     wired = 0
+    abs_spellings = [m.group(0) for m in CONCRETIZATION_CARRIER_RE.finditer("\n".join(lines))
+                     if m.group(0).startswith(("/", "~/"))]
     for entry_id, block in blocks:
-        carrier = CONCRETIZATION_CARRIER_RE.search("\n".join(block))
+        names = [m.group(0) for m in CONCRETIZATION_CARRIER_RE.finditer("\n".join(block))]
+        carrier = None
+        for name in names:
+            facts = _carrier_facts(name, base_dir)
+            if facts["carrier_state"] != "MISSING":
+                carrier = name
+                break
+        if carrier is None:
+            for name in names:
+                if name.startswith(("/", "~", "$")):
+                    continue
+                tail = "/" + name.lstrip("./")
+                alt = next((a for a in abs_spellings if a.endswith(tail)
+                            and _carrier_facts(a, base_dir)["carrier_state"] != "MISSING"), None)
+                if alt:
+                    carrier, facts = alt, _carrier_facts(alt, base_dir)
+                    break
+        if carrier is None and names:
+            carrier, facts = names[0], _carrier_facts(names[0], base_dir)
         if not carrier:
             hits.append({"entry": entry_id, "carrier": None, "carrier_state": "NONE",
                          "carrier_resolved": None, "carrier_present": False,
                          "action_point_match": "NOT_CHECKED", "native_event": "NOT_OBSERVED"})
             continue
         anchored += 1
-        facts = _carrier_facts(carrier.group(0), base_dir)
         if facts["carrier_state"] == "MISSING":
-            missing_names.append(carrier.group(0))
+            missing_names.append(carrier)
         elif facts["carrier_state"] == "TEXT_REFERENCED":
             wired += 1
         hits.append({"entry": entry_id, **facts})
     missing = len(missing_names)
 
     if total == 0:
-        decision = "SKIP: section present but no 新增/继承/退役 entries parsed"
+        decision = "SKIP: section present but no numbered method entries parsed"
     else:
         rate = anchored / total
         wiring_checked = bool(os.environ.get(CARRIER_STATE_ENV, "").strip())
@@ -996,7 +1039,7 @@ def concretization_rate_rule(
     return warnings, RuleRead(
         rule_id="concretization-rate",
         searched=[
-            "METHOD_INCREMENT entry lines matching 新增|继承|退役 <ID>",
+            "METHOD_INCREMENT entry lines matching [新增|新立|继承|退役] <ID>",
             "an executable carrier path (.py/.sh) inside each entry block",
             "each carrier resolved into independent facts: carrier_resolved / "
             "carrier_present / action_point_match / native_event, summarised conservatively "
@@ -1104,7 +1147,9 @@ CROSSREF_DIR_RE = re.compile(r"(?<![\w/~.$])(\d{2}_[A-Z][A-Z0-9_]+)/(?=[A-Za-z0-
 CROSSREF_ROOTED_RE = re.compile(r"[/~$][\w./$-]*$")
 
 
-MI_LANDING_ENTRY_RE = re.compile(r"^\s*(?:新增\s+|新立\s+)?([A-Z]\d+)[\s\u3000]")
+
+MI_CATEGORY_RE = re.compile(r"^\s*[ABC][ \t\u3000]+\S")
+MI_BULLET_RE = re.compile(r"^\s*[·•\-][ \t]+\S")
 MI_LANDING_OUT_RE = re.compile(r"\u21d2[ \t]*(?:G\.(\d+)|NOT_LANDED[ \t]*=[ \t]*(\S))")
 MI_LANDING_ENTRIES_ENV = "SESSION_HANDOFF_ENTRIES"
 MI_LANDING_ENTRIES_DEFAULT = ""
@@ -1117,7 +1162,11 @@ def method_increment_landing_rule(lines: list[str], corpus: str, path=None) -> t
     warnings: list[str] = []
     rid = "method-increment-landing"
     _d = _PA_DATE_RE.search(getattr(path, "name", "") or "")
-    if not _d or _d.group(1) < MI_LANDING_FLOOR:
+    if not _d:
+        return warnings, RuleRead(
+            rule_id=rid, searched=["METHOD_INCREMENT entries: landing declaration"], hits=[], corpus=corpus,
+            decision="NOT_RUN(no-filename-date): the landing floor is keyed on the filename date, which this file lacks")
+    if _d.group(1) < MI_LANDING_FLOOR:
         return warnings, RuleRead(
             rule_id=rid, searched=["METHOD_INCREMENT entries: landing declaration"], hits=[], corpus=corpus,
             decision="SKIP: below landing floor %s by filename date — 存量件不追溯（同 CHK-7）" % MI_LANDING_FLOOR)
@@ -1129,9 +1178,9 @@ def method_increment_landing_rule(lines: list[str], corpus: str, path=None) -> t
     s, e, _lvl, _closed = span
     entries: list[tuple[str, int, list[str]]] = []
     for i in range(s + 1, e):
-        m = MI_LANDING_ENTRY_RE.match(lines[i])
+        m = METHOD_ENTRY_RE.match(lines[i])
         if m:
-            entries.append((m.group(1), i, [lines[i]]))
+            entries.append((m.group(2), i, [lines[i]]))
         elif entries:
             entries[-1][2].append(lines[i])
     _raw = os.environ.get(MI_LANDING_ENTRIES_ENV)
@@ -1189,7 +1238,26 @@ def method_increment_landing_rule(lines: list[str], corpus: str, path=None) -> t
             "METHOD_INCREMENT entry %s has no landing declaration — value produced this window "
             "has no exit (declare where it lands, or declare explicitly that it does not)" % label)
     if not entries:
-        decision = "SKIP: section present but no entries parsed"
+        bullets: list[list[str]] = []
+        in_cat = False
+        for i in range(s + 1, e):
+            ln = lines[i]
+            if MI_CATEGORY_RE.match(ln):
+                in_cat = True; continue
+            if in_cat and MI_BULLET_RE.match(ln):
+                bullets.append([ln]); continue
+            if bullets and ln.strip() and not ln.lstrip().startswith("```"):
+                bullets[-1].append(ln)
+        if bullets:
+            declared = sum(1 for b_ in bullets if MI_LANDING_OUT_RE.search("\n".join(b_)))
+            warnings.append(
+                "METHOD_INCREMENT has %d bullet-form entries without IDs (%d/%d carry a landing declaration) — "
+                "ID-based checks (dangling ledger id, ruling source anchor) cannot run on them; number the entries "
+                "(A1 / B1 / C1 …) as in SKILL.md's template" % (len(bullets), declared, len(bullets)))
+            decision = ("WARN emitted: %d bullet-form entries without IDs, %d/%d with a landing declaration; "
+                        "ID-based checks NOT_RUN" % (len(bullets), declared, len(bullets)))
+        else:
+            decision = "SKIP: section present but no entries parsed"
     else:
         decision = ("%d/%d entries carry a landing declaration; dangling-id check=%s"
                     % (len(entries) - without, len(entries), dangling_face))
@@ -1219,6 +1287,259 @@ def _ek_pointer_ok(text: str) -> bool:
         if resolve_path_token(m.group(1)).is_file():
             return True
     return False
+
+
+REQ_BLOCK_RE = re.compile(r"^\s*USER_REQUIREMENTS_VERBATIM\s*=")
+REQ_CANON_RE = re.compile(r"^\s*USER_REQUIREMENTS_CANONICAL\s*=\s*(\S+)\s+sha256=([0-9a-f]{64})\s*$")
+REQ_PREFIX = re.compile(r"^\s*(?:[-*+]\s+)?(?:[A-Z]{1,3}\d+[a-z]?\s+)?「")
+REQ_CONT = re.compile(r"^\s*[—–]{1,2}\s+(\S.*?)\s*$")
+REQ_SEPARATOR = re.compile(r"\s*(?:—{2,}|─{2,}|-{3,})\s*")
+REQ_LABELED_SEP = re.compile(r"^\s*(?:—{2,}|─{2,}|-{3,}).*?(?:—{2,}|─{2,}|-{3,})\s*$")
+REQ_NOTE_LINE = re.compile(r"^\s*(?:[-*+]\s+)?[（(][^「」]*[）)]\s*$")
+REQ_FORMAT_KINDS = ("unparsed requirement or deletion record", "missing requirement source")
+REQ_DROP = re.compile(r"^\s*(?:[-*+]\s+)?删除[:：]\s*「(.+?)」\s*⇐\s*「(.+)」\s*[—–-]\s*(\S.*)$")
+
+
+def _balanced_end(text, pos, pairs):
+    stack = []
+    for i in range(pos, len(text)):
+        ch = text[i]
+        if ch in pairs:
+            stack.append(pairs[ch])
+        elif ch in pairs.values():
+            if not stack or ch != stack.pop():
+                return None
+            if not stack:
+                return i + 1
+    return None
+
+
+def _quote_record(line):
+    prefix = REQ_PREFIX.match(line)
+    if not prefix:
+        return None
+    start = prefix.end()
+    end = _balanced_end(line, start - 1, {"「": "」"})
+    if not end or not line[start:end - 1].strip():
+        return None
+    tail = line[end:].strip()
+    rest = tail
+    if rest.startswith(("（", "(")):
+        stop = _balanced_end(rest, 0, {"（": "）", "(": ")"})
+        if not stop or not rest[1:stop - 1].strip():
+            return None
+        rest = rest[stop:].lstrip()
+    if rest.startswith("+"):
+        note = re.match(r"\+\s*粘贴件《([^《》]+)》\s*", rest)
+        if not note or not note[1].strip():
+            return None
+        rest = rest[note.end():]
+    if rest and rest[0] not in "—–-@":
+        return None
+    source = (rest if rest[0] == "@" else rest[1:]).strip() if rest else ""
+    if not source or not source.strip("—–- "):
+        return line[start:end - 1], None
+    return line[start:end - 1], (tail[:-len(rest)].strip(), source)
+
+
+def _predecessor_names(value):
+    if value.count("`") % 2:
+        return []
+    parts = re.finditer(r"`([^`\n]+)`|[^\s（）()\[\]`<>,，;；|=]+", value)
+    names = []
+    for part in parts:
+        name = (part[1] or part[0]).strip()
+        if not name.endswith(".md"):
+            continue
+        if re.search(r"(?i)(?:^|[._-])(?:receipt|supplement|seal)(?:[._][a-z0-9_-]+)*\.md$", Path(name).name):
+            continue
+        left = value[:part.start()].rstrip()
+        if (part[1] is None and left and left[-1] not in "（([`<,，;；|="
+                and not left.endswith((".md", ".sha256")) and not name.startswith(("/", "~/", "$SKILL_ROOT/"))):
+            return []
+        if name not in names:
+            names.append(name)
+            if len(names) > 1:
+                break
+    return names
+
+
+def _requirements(lines, path, issues, *, prior=False, verified_sha=None, unchanged=None, fmt=None):
+    body, pointers = [], []
+    inside = seen = gap = False
+    for lno, line in enumerate(lines, 1):
+        if "USER_REQUIREMENTS_CANONICAL" in line and re.match(r"^\s*USER_REQUIREMENTS_CANONICAL\s*=", line):
+            pointers.append(REQ_CANON_RE.fullmatch(line))
+        if REQ_BLOCK_RE.match(line):
+            rest = REQ_BLOCK_RE.sub("", line).strip()
+            if seen or (rest and not REQ_NOTE_LINE.match(rest)):
+                issues.append("ambiguous verbatim block")
+            inside = seen = True
+        elif inside:
+            if not line.strip():
+                gap = True
+            elif re.match(r"^\s*(?:```|~~~|#|[A-Z][A-Z0-9_]{3,}\s*=)", line):
+                inside = False
+            elif gap:
+                if REQ_PREFIX.match(line) or REQ_DROP.match(line) or REQ_SEPARATOR.fullmatch(line):
+                    issues.append("discontinuous verbatim block")
+                inside = False
+            elif not line.lstrip().startswith("[解读]"):
+                body.append((line, f"L{lno}"))
+    digest = None
+    if pointers:
+        if len(pointers) != 1 or not pointers[0]:
+            issues.append("malformed or multiple canonical pointers")
+        else:
+            name, sha = pointers[0].groups()
+            if sha == verified_sha:
+                digest = sha
+            else:
+                try:
+                    f = resolve_path_token(name, path.parent)
+                    if prior and f.parent != path.parent:
+                        raise ValueError
+                    raw = _req_bytes(f)
+                    matched = hashlib.sha256(raw).hexdigest() == sha
+                    if not matched:
+                        old = _git_revision_by_sha(f, sha)
+                        if old is not None:
+                            raw, matched = old, True
+                    if not matched:
+                        issues.append("canonical sha256 mismatch: observed text is unverified, recover the pinned revision")
+                    if not matched and prior:
+                        issues.append("previous requirements unknown")
+                    elif sha == unchanged and matched and not seen and raw.strip():
+                        return set(), set(), sha
+                    else:
+                        rows = raw.decode("utf-8-sig").splitlines()
+                        body.extend((l, f"{f.name}:L{n}") for n, l in enumerate(rows, 1)
+                                    if l.strip() and not l.lstrip().startswith(("#", "[解读]")))
+                        digest = sha if matched else None
+                except (OSError, ValueError, RuntimeError):
+                    issues.append("canonical source unavailable or outside safe comparison scope")
+    words, drops = set(), set()
+    where = {k: [] for k in REQ_FORMAT_KINDS}
+    last = None
+    for line, loc in body:
+        if (c := REQ_CONT.match(line)) and last and last[0][1] is None and not REQ_LABELED_SEP.match(line):
+            words.discard(last[0])
+            words.add((last[0][0], ("", c[1])))
+            where["missing requirement source"].remove(last[1])
+            last = None
+            continue
+        last = None
+        if m := REQ_DROP.fullmatch(line):
+            drops.add(m.groups())
+        elif REQ_SEPARATOR.fullmatch(line) or REQ_LABELED_SEP.match(line) or REQ_NOTE_LINE.match(line):
+            continue
+        elif item := _quote_record(line):
+            words.add(item)
+            if item[1] is None:
+                where["missing requirement source"].append(loc)
+                last = (item, loc)
+        else:
+            where["unparsed requirement or deletion record"].append(loc)
+    if fmt is not None:
+        for kind, locs in where.items():
+            if locs:
+                fmt.append(f"{kind} ({len(locs)}): {', '.join(locs[:8])}{' …' if len(locs) > 8 else ''}")
+    if (seen or (digest and digest != verified_sha)) and not (words or drops):
+        issues.append("empty requirement source")
+    return words, drops, digest
+
+
+def _git_revision_by_sha(f, sha, depth=30):
+    try:
+        log = subprocess.run(["git", "-C", str(f.parent), "log", f"-n{depth}", "--format=%H", "--", f.name],
+                             capture_output=True, text=True, timeout=10)
+        for commit in log.stdout.split():
+            blob = subprocess.run(["git", "-C", str(f.parent), "show", f"{commit}:./{f.name}"],
+                                  capture_output=True, timeout=10)
+            if blob.returncode == 0 and hashlib.sha256(blob.stdout).hexdigest() == sha:
+                return blob.stdout
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _req_bytes(f):
+    resolved = str(f.resolve())
+    def policy_path(name):
+        if sys.platform == "darwin" and name.startswith(("/private/tmp/", "/private/var/folders/")):
+            return name[len("/private"):]
+        return name
+    if (f.suffix.lower() not in {".txt", ".md"} or f.is_symlink()
+            or any(re.search(r"(?i)credential|token|secret|private|vault|\.git/|\.obsidian/|(?:^|/)\.env", policy_path(n))
+                   for n in (str(f), resolved))
+            or not f.is_file()):
+        raise ValueError
+    return f.read_bytes()
+
+
+def requirements_carry_rule(lines: list[str], corpus: str, path=None) -> tuple[list[str], RuleRead]:
+    issues = []
+    here = Path(path or "handoff.md")
+    before = []
+    refs = [l.split("=", 1)[1].strip() for l in lines
+            if "PREDECESSOR_HANDOFF_ID" in l and re.match(r"^\s*PREDECESSOR_HANDOFF_ID\s*=", l)]
+    if len(refs) > 1:
+        issues.append("multiple predecessor declarations")
+    wanted, retired = set(), set()
+    decision = "SKIP: no comparable predecessor"
+    if len(refs) == 1:
+        names = _predecessor_names(refs[0])
+        if not names and ".md" in refs[0]:
+            issues.append("unresolved predecessor syntax")
+        if len(names) > 1:
+            issues.append("ambiguous predecessor path")
+        elif names:
+            try:
+                pred = resolve_path_token(names[0], here.parent)
+                if not pred.is_file():
+                    decision = "SKIP: predecessor not on disk"
+                elif here.exists() and pred.samefile(here):
+                    issues.append("self predecessor")
+                else:
+                    before = _req_bytes(pred).decode("utf-8-sig").splitlines()
+            except (OSError, ValueError, RuntimeError):
+                issues.append("predecessor unreadable")
+    unchanged = None
+    if before and not any(REQ_BLOCK_RE.match(l) for l in before):
+        old = [m[2] for l in before if (m := REQ_CANON_RE.fullmatch(l))]
+        if len(old) == 1:
+            unchanged = old[0]
+    fmt: list[str] = []
+    current, drops, sha = _requirements(lines, here, issues, unchanged=unchanged, fmt=fmt)
+    if before:
+        wanted, retired, old_sha = _requirements(before, pred, issues, prior=True, verified_sha=sha)
+        decision = "compared immediate predecessor"
+        if sha and sha == old_sha:
+            decision += " (identical canonical digest, no semantic check, counts cover inline delta)"
+        elif not old_sha and not wanted and not retired:
+            decision = "SKIP: no predecessor requirements"
+    unverified = any(x.startswith("canonical sha256 mismatch") for x in issues)
+    removed = set() if unverified else {d[0] for d in drops}
+    missing = {row for row in wanted - current if row[0] not in removed}
+    kept = {q for q, _ in current}
+    reanchored = {row for row in missing if row[0] in kept}
+    missing -= reanchored
+    if missing:
+        reason = "absent from observed quotes (identity unresolved)" if unverified else "missing or changed"
+        issues.append(f"{len(missing)} predecessor requirement(s) {reason}")
+    if reanchored and not unverified:
+        issues.append(f"{len(reanchored)} requirement(s) kept verbatim but source or note changed: keep interpretation off the record line")
+    if retired - drops:
+        issues.append("deletion history lost or altered")
+    if any(q in removed for q, _ in current):
+        issues.append("requirement both active and deleted: check latest decision")
+    warnings = ["USER_REQUIREMENTS_VERBATIM / USER_REQUIREMENTS_CANONICAL: " + x for x in dict.fromkeys(issues)]
+    hits = [{"carried": len(wanted & current), "of": len(wanted), "dropped_with_record": len(removed),
+             "form": "canonical" if sha else "block", "format": fmt}]
+    if unverified:
+        hits[0].update(form="unverified", observed_exact=len(wanted & current), carried=0)
+    return warnings, RuleRead("requirements-carry", ["exact quotes and deletion records, verified canonical source"],
+                              hits, corpus, "WARN: check source and authority" if warnings else decision)
 
 
 def evolution_kernel_rule(lines: list[str], corpus: str, path=None) -> tuple[list[str], RuleRead]:
@@ -1319,7 +1640,21 @@ def evolution_kernel_rule(lines: list[str], corpus: str, path=None) -> tuple[lis
     return warnings, RuleRead(rule_id=rid, searched=searched, hits=hits, corpus=corpus, decision=decision)
 
 
-def cross_ref_path_rule(lines: list[str], corpus: str) -> tuple[list[str], RuleRead]:
+def _crossref_candidates(path, rel: str) -> list[str]:
+    if path is None:
+        return []
+    out: list[str] = []
+    d = Path(path).resolve().parent
+    for a in [d, *d.parents]:
+        if str(a) in ("/", str(Path.home().parent)):
+            break
+        c = a / rel
+        if c.is_dir() and str(c) not in out:
+            out.append(str(c))
+    return out
+
+
+def cross_ref_path_rule(lines: list[str], corpus: str, path=None) -> tuple[list[str], RuleRead]:
     warnings: list[str] = []
     fenced = fenced_line_set(lines)
     hits: list[dict] = []
@@ -1330,12 +1665,15 @@ def cross_ref_path_rule(lines: list[str], corpus: str) -> tuple[list[str], RuleR
             before = line[:m.start()]
             if CROSSREF_ROOTED_RE.search(before):
                 continue
-            hits.append(_hit(idx, m.start(), m.group(0), "unrooted-cross-ref"))
+            cands = _crossref_candidates(path, m.group(1))
+            ctx = ("unrooted-cross-ref → " + cands[0] + "/") if len(cands) == 1 else \
+                  ("unrooted-cross-ref（%d 个候选根，需写方定）" % len(cands))
+            hits.append(_hit(idx, m.start(), m.group(0), ctx))
     if hits:
         warnings.append(
             f"WARN emitted: {len(hits)} unrooted cross-file reference(s) —— "
             "相对写法在多候选仓根下会解析到不存在的目录。"
-            "改为绝对路径或带显式仓根前缀。"
+            "改为绝对路径或带显式仓根前缀；READ 块每条命中已给出可唯一解析时的替换路径（→ 后），一次改完再跑。"
         )
         decision = f"WARN emitted: {len(hits)} unrooted hit(s)"
     else:
@@ -1343,6 +1681,84 @@ def cross_ref_path_rule(lines: list[str], corpus: str) -> tuple[list[str], RuleR
     return warnings, RuleRead(
         rule_id="cross-ref-absolute-path",
         searched=[CROSSREF_DIR_RE.pattern, "fenced blocks excluded (roots carried by shell vars)"],
+        hits=hits, corpus=corpus, decision=decision,
+    )
+
+
+EXPECT_RE = re.compile(r"(期望|预期|应为|应得|应\s*rc|expect)[^\n]{0,60}?(\bOK\b|PASS|rc\s*=\s*0|HOLDS|CLEAN|全绿)", re.I)
+COUNT_PAIR_PATTERN = r"(\d+)\s*/\s*(\d+)(?![\w/]|\.\d)"
+ACTUAL_READING_RE = re.compile(
+    r"(?:实跑(?:读数|输出)?|实际(?:读数|输出)|\b(?:actual|stdout)\b)[ \t]*[=:：]?[ \t]*"
+    + COUNT_PAIR_PATTERN, re.I,
+)
+
+
+def verification_blocks(lines: list[str]):
+    subs: list[list[int]] = []
+    fence = ""
+    executable = False
+    for i, l in enumerate(lines):
+        marker = re.match(r"^\s*(`{3,}|~{3,})(.*)$", l)
+        if marker and not fence:
+            fence = marker[1]
+            executable = marker[2].strip().lower() in ("bash", "sh", "shell", "zsh")
+            if executable:
+                subs.append([])
+            continue
+        if marker and marker[1].startswith(fence) and not marker[2].strip():
+            fence = ""
+            executable = False
+            continue
+        if executable:
+            if l.startswith("# ") and not l.startswith("# VERIFY_SCOPE ") and subs[-1]:
+                subs.append([])
+            subs[-1].append(i)
+    for sub in subs:
+        text = "\n".join(lines[i] for i in sub)
+        m = EXPECT_RE.search(text)
+        if m:
+            first = next(i for i in sub if EXPECT_RE.search(lines[i]))
+            command = "\n".join(lines[i] for i in sub if not lines[i].lstrip().startswith("#")).strip()
+            yield first, m.group(0), command, text
+
+
+def count_pair_is_valid(pair: tuple[int, int]) -> bool:
+    observed, total = pair
+    return 0 <= observed <= total and total > 0
+
+
+def reading_counts(pattern, text: str) -> list[tuple[int, int]]:
+    counts = []
+    for observed, total in pattern.findall(text):
+        try:
+            counts.append((int(observed), int(total)))
+        except ValueError:
+            counts.append((-1, 0))
+    return counts
+
+
+def reported_readings(block: str) -> list[tuple[int, int]]:
+    comments = "\n".join(line for line in block.splitlines() if line.lstrip().startswith("#"))
+    return reading_counts(ACTUAL_READING_RE, comments)
+
+
+def expectation_reading_rule(lines: list[str], corpus: str) -> tuple[list[str], RuleRead]:
+    warnings: list[str] = []
+    hits: list[dict] = []
+    for first, claim, _command, text in verification_blocks(lines):
+        reported = reported_readings(text)
+        if not reported or not all(count_pair_is_valid(pair) for pair in reported):
+            hits.append(_hit(first, 0, claim, "expectation-without-reading"))
+    if hits:
+        warnings.append(
+            f"WARN emitted: {len(hits)} verification block(s) lack a valid actual n/N reading —— "
+            "在同一子块标明实跑 n/N（0 ≤ n ≤ N，N > 0）。实际执行由 READOUT_VERIFY 复核。")
+        decision = f"WARN emitted: {len(hits)} block(s)"
+    else:
+        decision = "no WARN: expected blocks have valid reported counts or none are present; execution NOT_CHECKED"
+    return warnings, RuleRead(
+        rule_id="expectation-reading",
+        searched=[EXPECT_RE.pattern, ACTUAL_READING_RE.pattern, "Bash-style fences, split at lines starting '# '"],
         hits=hits, corpus=corpus, decision=decision,
     )
 
@@ -1415,17 +1831,19 @@ def method_recursion_rule(lines: list[str], corpus: str) -> tuple[list[str], Rul
             h = MD_HEADING_RE.match(line)
             if h and not CONCRETIZATION_SECTION_RE.search(line):
                 heading = line.strip()[:40]
-            m = CONCRETIZATION_ENTRY_RE.match(line)
+            m = METHOD_ENTRY_RE.match(line)
             if m:
-                kinds.append(m.group(1))
+                kinds.append({"新立": "新增", None: "未标注"}.get(m[1], m[1]))
                 by_heading[heading] = by_heading.get(heading, 0) + 1
     counts = {k: kinds.count(k) for k in ("新增", "继承", "退役")}
+    if "未标注" in kinds:
+        counts["未标注"] = kinds.count("未标注")
     hits = [{"predecessor": pred.group(1) if pred else None, **counts, "entries": len(kinds),
              "span_lines": span_lines, "span_closed_by": closed_by,
              "entries_by_heading": by_heading or None}]
     if not pred or pred.group(1).upper() in RECURSION_VOID:
         return warnings, RuleRead(
-            rule_id="method-recursion", searched=[RECURSION_PRED_RE.pattern, "新增|继承|退役 <ID>"],
+            rule_id="method-recursion", searched=[RECURSION_PRED_RE.pattern, "[新增|新立|继承|退役] <ID>"],
             hits=hits, corpus=corpus,
             decision="SKIP: no identifiable predecessor — a first window is legitimately all-新增",
         )
@@ -1433,11 +1851,11 @@ def method_recursion_rule(lines: list[str], corpus: str) -> tuple[list[str], Rul
         decision = ("SKIP: no METHOD_INCREMENT section in this handoff"
                     if not section_present else
                     "SKIP: METHOD_INCREMENT section present (lines %s, closed by %s) but zero "
-                    "新增/继承/退役 entries parsed **inside** it — entries may have fallen outside "
-                    "the section boundary; check placement before reading this as 'no methods'"
+                    "numbered method entries parsed **inside** it — entries may have fallen outside "
+                    "the section boundary; check entry grammar and placement before reading this as 'no methods'"
                     % (span_lines, closed_by))
         return warnings, RuleRead(
-            rule_id="method-recursion", searched=[RECURSION_PRED_RE.pattern, "新增|继承|退役 <ID>"],
+            rule_id="method-recursion", searched=[RECURSION_PRED_RE.pattern, "[新增|新立|继承|退役] <ID>"],
             hits=hits, corpus=corpus, decision=decision,
         )
     linked = counts["继承"] + counts["退役"]
@@ -1459,7 +1877,7 @@ def method_recursion_rule(lines: list[str], corpus: str) -> tuple[list[str], Rul
     hits[0]["inherited_by_reference"] = by_reference
     if linked == 0 and not by_reference:
         warnings.append(
-            "no explicit method relation parsed: all %d entries carry the 新增 prefix, none "
+            "no explicit method relation parsed: among %d numbered entries none "
             "carries 继承 or 退役, and no non-void UNCHANGED_CRITICAL_ANCHORS_CARRIED_BY_REFERENCE "
             "field was found, although this handoff declares predecessor %s. The contract asks for "
             "inheritance to be explicit and directional, so **please check by hand** whether this "
@@ -1475,7 +1893,7 @@ def method_recursion_rule(lines: list[str], corpus: str) -> tuple[list[str], Rul
         )
     return warnings, RuleRead(
         rule_id="method-recursion",
-        searched=[RECURSION_PRED_RE.pattern, "新增|继承|退役 <ID> 前缀分布"],
+        searched=[RECURSION_PRED_RE.pattern, "[新增|新立|继承|退役] <ID> 前缀分布"],
         hits=hits, corpus=corpus,
         decision="recursion %d/%d = %.0f%% (继承 %d + 退役 %d of %d entries; counted over lines %s, "
                  "section closed by %s)%s"
@@ -1593,7 +2011,12 @@ def progress_axis_rule(
             rule_id=rid, searched=["PROGRESS_AXIS (skipped: not in altitude scope)"],
             hits=[], corpus=corpus, decision="SKIP: out of scope")
     m = _PA_DATE_RE.search(getattr(path, "name", "") or "")
-    if not m or m.group(1) < PROGRESS_AXIS_LANDING_FLOOR:
+    if not m:
+        return warnings, RuleRead(
+            rid, ["filename date vs LANDING_FLOOR=" + PROGRESS_AXIS_LANDING_FLOOR],
+            [{"filename_date": None}], corpus,
+            "NOT_RUN(no-filename-date): the landing floor is keyed on the filename date, which this file lacks")
+    if m.group(1) < PROGRESS_AXIS_LANDING_FLOOR:
         return warnings, RuleRead(
             rid, ["filename date vs LANDING_FLOOR=" + PROGRESS_AXIS_LANDING_FLOOR],
             [{"filename_date": m.group(1) if m else None}], corpus,
@@ -1760,6 +2183,10 @@ def unlanded_directions_rule(
     return warnings, read
 
 
+def _display_path(value: str) -> str:
+    return "[redacted path]" if any(re.search(p, value) for p in SECRET_PATTERNS) else value
+
+
 def lint(path: Path) -> dict[str, object]:
     text = path.read_text(encoding="utf-8")
     lines = text.splitlines()
@@ -1799,7 +2226,7 @@ def lint(path: Path) -> dict[str, object]:
     scope_hits: list[dict] = []
     scope_present = False
     for pattern in UNSUPPORTED_SCOPE_CLAIMS:
-        rx = re.compile(pattern, re.IGNORECASE | re.MULTILINE)
+        rx = re.compile(pattern, _KEYWORD_FLAGS)
         for line_no, line in enumerate(lines):
             m = rx.search(line)
             if m:
@@ -1831,7 +2258,6 @@ def lint(path: Path) -> dict[str, object]:
             warning=f"no obvious signal for dimension '{name}'; review manually if it matters for this task",
         )
         dimension_presence[name] = bool(dim_read.hits)
-        _take(hints, hint_by, dim_warnings, dim_read.rule_id)
         rule_reads.append(dim_read)
 
     boundary_warnings, boundary_read = keyword_rule(
@@ -1855,7 +2281,6 @@ def lint(path: Path) -> dict[str, object]:
         warn_if_absent=True,
         warning="no obvious required-materials or upload guidance",
     )
-    _take(hints, hint_by, materials_warnings, materials_read.rule_id)
     rule_reads.append(materials_read)
 
     opening_warnings, opening_read = keyword_rule(
@@ -2020,23 +2445,41 @@ def lint(path: Path) -> dict[str, object]:
     _take(warnings, warn_by, landing_warnings, landing_read.rule_id)
     rule_reads.append(landing_read)
 
+    req_warnings, req_read = requirements_carry_rule(lines, corpus, path)
+    _take(warnings, warn_by, req_warnings, req_read.rule_id)
+    _take(hints, hint_by, ["USER_REQUIREMENTS_VERBATIM format: " + x
+                           for x in (req_read.hits[0].get("format") or [] if req_read.hits else [])], req_read.rule_id)
+    rule_reads.append(req_read)
+
     kernel_warnings, kernel_read = evolution_kernel_rule(lines, corpus, path)
     _take(warnings, warn_by, kernel_warnings, kernel_read.rule_id)
     rule_reads.append(kernel_read)
 
-    crossref_warnings, crossref_read = cross_ref_path_rule(lines, corpus)
+    crossref_warnings, crossref_read = cross_ref_path_rule(lines, corpus, path)
     _take(warnings, warn_by, crossref_warnings, crossref_read.rule_id)
     rule_reads.append(crossref_read)
+
+    expect_warnings, expect_read = expectation_reading_rule(lines, corpus)
+    _take(warnings, warn_by, expect_warnings, expect_read.rule_id)
+    rule_reads.append(expect_read)
 
     coldread_warnings, coldread_read = cold_read_rule(lines, corpus, path)
     _take(warnings, warn_by, coldread_warnings, coldread_read.rule_id)
     rule_reads.append(coldread_read)
 
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if secret_errors:
+        errors = [msg if rid == "exposed-secret" else
+                  "unresolved placeholder (details withheld)" if rid == "placeholder-action-vs-mention"
+                  else "details withheld: " + rid for msg, rid in zip(errors, err_by)]
+        warnings = ["details withheld: " + rid for rid in warn_by]
+        hints = ["details withheld: " + rid for rid in hint_by]
+        rule_reads = [r if r.rule_id == "exposed-secret" else
+                      RuleRead(r.rule_id, [], [], corpus, "details withheld") for r in rule_reads]
     status = "FAIL" if errors else ("WARN" if warnings else "CLEAN")
     return {
         "status": status,
-        "path": str(path),
+        "path": _display_path(str(path)),
         "sha256": digest,
         "bytes": len(text.encode("utf-8")),
         "dimension_hints": dimension_presence,
@@ -2125,7 +2568,7 @@ def corpus_scan(globs: list[str]) -> dict[str, object]:
     return {
         "recall": recall,
         "recall_other_rules": "NOT_COMPUTABLE（无独立真值面）",
-        "universe": globs,
+        "universe": [_display_path(g) for g in globs],
         "universe_note": "按 realpath 去重；符号链接可达的同一物理文件只计一次",
         "enumerator": "python glob.glob(recursive=True) + realpath 去重；"
                       "穿符号链接（与 find -P 行为不同）；不套 .gitignore（与会套 .gitignore 的 grep 包装不同）",
@@ -2141,6 +2584,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("handoff", type=Path, nargs="?")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--brief", action="store_true",
+                        help="Single file: preserve findings, summarize skipped checks, omit per-hit traces")
     parser.add_argument(
         "--corpus", action="append", metavar="GLOB",
         help="扫一批真语料并按 rule 报触发率（退役判据 T3 的观测面）。可重复。"
@@ -2174,12 +2619,12 @@ def main() -> int:
         print("ERROR: 需要一个 handoff 路径，或用 --corpus <glob>", file=sys.stderr)
         return 2
 
-    if not args.handoff.is_file():
-        result = {"status": "FAIL", "errors": ["file not found"], "path": str(args.handoff)}
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+    try:
+        result = lint(args.handoff)
+    except (OSError, UnicodeError, ValueError, RuntimeError) as exc:
+        reason = "file not found" if isinstance(exc, FileNotFoundError) else type(exc).__name__
+        print(json.dumps({"status": "FAIL", "errors": [reason], "path": _display_path(str(args.handoff))}))
         return 2
-
-    result = lint(args.handoff)
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
@@ -2191,8 +2636,16 @@ def main() -> int:
             print(f"WARN: {warning}")
         for hint in result.get("hints", []):
             print(f"HINT: {hint}")
-        for read in result["rule_reads"]:
-            _print_read(read)
+        if args.brief:
+            skipped = [r["rule_id"] for r in result["rule_reads"]
+                       if r["decision"].startswith("SKIP") or "NOT_RUN" in r["decision"]]
+            print("SKIP/NOT_RUN:", ", ".join(skipped) or "none", "(omit --brief for evidence)")
+            for r in result["rule_reads"]:
+                if r["rule_id"] == "requirements-carry":
+                    print("requirements-carry:", r["decision"])
+        else:
+            for read in result["rule_reads"]:
+                _print_read(read)
         print(result["note"])
 
     return 1 if result["errors"] else 0

@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import ast
 import concurrent.futures as cf
+import hashlib
 import json
 import os
 import subprocess
 import pathlib
 import re
+import shlex
 import sys
 import tempfile
 from pathlib import Path
@@ -41,10 +43,50 @@ def hermetic_env(home: Path, extra: "dict | None" = None) -> dict:
     env.update(extra or {})
     return env
 
-CARRIER_VERSION = "2.6.1"
+CARRIER_VERSION = "2.11.3"
 FIXTURES = TESTS_DIR / "fixtures"
 
 EXPECTATIONS: dict[str, dict[str, object]] = {
+    "expectation-reading-zero-warn.md": {
+        "status": "WARN",
+        "note": "2.10.2: a recompute sub-block that states 期望 OK and carries only 0/0 — a zero denominator is the empty-set reading the rule exists to catch.",
+    },
+    "requirements-carry-bracket-id-warn.md": {
+        "status": "WARN",
+        "note": "2026-12-06: predecessor field written as ID（path） — the path inside the brackets must resolve, so dropped quotes still warn (the old parser took the whole string and SKIPped).",
+    },
+    "requirements-carry-canonical-good.md": {
+        "status": "CLEAN",
+        "note": "2026-12-06 (I-019 C): predecessor carries a verbatim block; this handoff carries a sha-verified USER_REQUIREMENTS_CANONICAL pointer whose file holds every quote ⇒ carried.",
+    },
+    "requirements-carry-canonical-warn.md": {
+        "status": "WARN",
+        "note": "2026-12-06: same pointer with a wrong sha256 ⇒ the pointer is not verifiable and the carry rule must warn.",
+    },
+    "expectation-reading-warn.md": {
+        "status": "WARN",
+        "note": "2026-12-06: v2.3 baseline plus a recompute block whose sub-block 1 states 期望 OK with no n/N reading (warn) and sub-block 2 carries 12/12 (no hit).",
+    },
+    "expectation-reading-good.md": {
+        "status": "CLEAN",
+        "note": "2026-12-06: negative control — the same recompute sub-block carries an n/N reading, so expectation-reading stays silent.",
+    },
+    "requirements-carry-pred-good.md": {
+        "status": "CLEAN",
+        "note": "2.9.0 (round 3 F1): v2.3 baseline plus a USER_REQUIREMENTS_VERBATIM= block; predecessor not on disk ⇒ carry rule SKIPs.",
+    },
+    "requirements-carry-kept-good.md": {
+        "status": "CLEAN",
+        "note": "2.9.0: successor of requirements-carry-pred-good carrying both verbatim requirements ⇒ no warning.",
+    },
+    "requirements-carry-drop-warn.md": {
+        "status": "WARN",
+        "note": "2.9.0: successor drops one predecessor requirement with no user deletion record ⇒ requirements-carry must warn.",
+    },
+    "requirements-carry-dropped-good.md": {
+        "status": "CLEAN",
+        "note": "2.9.0: same drop, but recorded as 删除：… ⇐ <user deletion words + anchor> ⇒ no warning.",
+    },
     "readout-block-edited-20261113-warn.md": {
         "status": "WARN",
         "note": "2.6.1: v2.3 baseline plus a pasted READOUT_SIZE whose text_sha does not match the file — readout_block_rule must warn.",
@@ -184,7 +226,108 @@ def self_check() -> tuple[bool, str]:
     if missing_warnings:
         return False, f"lint did not warn about: {', '.join(missing_warnings)}"
 
-    return True, "lint detects placeholders, secrets, and a missing receipt duty in a known-bad sample"
+    samples = ["AK" + "IA" + "Z" * 16, "Bearer " + "Q" * 28,
+               "eyJ" + "A" * 24 + "." + "B" * 24 + "." + "C" * 24,
+               "https:" + "//hooks.example.invalid/services/" + "D" * 30]
+    for value in samples:
+        if not LH.secret_rule("<!-- " + value + " -->", "test")[0]:
+            return False, "sensitive shape ignored in comment"
+    if LH.secret_rule("Bearer <REDACTED> and JWT syntax", "test")[0]:
+        return False, "benign mention marked sensitive"
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "example.md"
+        p.write_text("\n".join("<" + value + ">" for value in samples), encoding="utf-8")
+        for flags in ([], ["--brief"], ["--json"]):
+            cp = subprocess.run([sys.executable, "-B", str(LINT), str(p), *flags],
+                                env=hermetic_env(Path(td)), cwd=td, capture_output=True, text=True)
+            if cp.returncode != 1 or any(c * 14 in cp.stdout + cp.stderr for c in "ZQABCD"):
+                return False, "sensitive control escaped or failed to trigger"
+            if flags == ["--json"] and json.loads(cp.stdout)["attribution"]["errors"].count("exposed-secret") != len(samples):
+                return False, "missing sensitive finding"
+        docs = {"plain.md": "「只读」 — U @ 01", "other.md": "「可写」 — U @ 02"}
+        for filename, quote in docs.items():
+            (Path(td) / filename).write_text("USER_REQUIREMENTS_VERBATIM=\n" + quote + "\n", encoding="utf-8")
+        for val, expect in (("source=plain.md", "missing or changed"),
+                            ("plain.receipt.md plain.md（原件）", "missing or changed"),
+                            ("plain.md plain.md", "missing or changed"),
+                            ("plain.md other.md", "ambiguous predecessor"),
+                            ("other.md plain.md", "ambiguous predecessor"),
+                            ("absent.md other.md", "ambiguous predecessor"),
+                            ("plain.md.sha256", "unresolved predecessor")):
+            notes, _ = LH.requirements_carry_rule(["PREDECESSOR_HANDOFF_ID=" + val], "probe", p)
+            if not any(expect in line for line in notes):
+                return False, "predecessor selection disagrees with the declared identity"
+        for val in ("「只读」（未结束 — 甲", "「只读」已取消 — 甲", "「只读」 + 粘贴件《无尾 — 甲",
+                    "「只读」（节选） — ", "「只读」 — ", "「只读」（） — 甲"):
+            _w, _r = LH.requirements_carry_rule(["USER_REQUIREMENTS_VERBATIM=", val], "probe", p)
+            if not (_r.hits and _r.hits[0].get("format")):
+                return False, "unreadable or unanchored wording accepted"
+        fmt = []
+        words, _, _ = LH._requirements(["USER_REQUIREMENTS_VERBATIM=", "—— 第 2 窗（锚 = s.jsonl）——",
+                                        "（开窗词见前件）", "「只读」（窗内插话）"], p, [], fmt=fmt)
+        if len(words) != 1 or len(fmt) != 1 or "missing requirement source (1): L4" not in fmt[0]:
+            return False, "structural line flagged or format finding lost its location"
+        (Path(td) / "pred.md").write_text("USER_REQUIREMENTS_VERBATIM=\n「只读」（窗内插话）\n「可写」 — U @ 02\n", encoding="utf-8")
+        notes, _ = LH.requirements_carry_rule(["PREDECESSOR_HANDOFF_ID=pred.md", "USER_REQUIREMENTS_VERBATIM=",
+                                               "「可写」 — U @ 02"], "probe", p)
+        if not any("missing or changed" in n for n in notes):
+            return False, "dropping a source-less requirement went unnoticed"
+        fmt = []
+        words, _, _ = LH._requirements(["USER_REQUIREMENTS_VERBATIM=", "R73 「做到极限」 @ 2026-12-09T10:32Z",
+                                        "R1 「务实路线」", "   —— s.jsonl @ 2026-11-17T14:48Z"], p, [], fmt=fmt)
+        if fmt or len(words) != 2 or any(src is None for _, src in words):
+            return False, "numbered dialect or continuation source misread"
+        (Path(td) / "pred2.md").write_text("USER_REQUIREMENTS_VERBATIM=\n「只读」 — U @ 01\n", encoding="utf-8")
+        notes, _ = LH.requirements_carry_rule(["PREDECESSOR_HANDOFF_ID=pred2.md", "USER_REQUIREMENTS_VERBATIM=",
+                                               "「只读」 — U @ 01（⇒ 已裁）"], "probe", p)
+        if not any("source or note changed" in n for n in notes) or any("missing or changed" in n for n in notes):
+            return False, "re-anchored requirement not separated from loss"
+        tool = Path(td) / "ev" / "tools" / "probe_tool.py"
+        tool.parent.mkdir(parents=True)
+        tool.write_text("print(1)\n", encoding="utf-8")
+        for name, body, expect in (("ok", f"按 tools/probe_tool.py 复算；载体 {tool}", False),
+                                   ("gone", "按 tools/absent_tool.py 复算", True)):
+            lines = ["dual-channel", "METHOD_INCREMENT=", f"  B1 新增，{body} ⇒ NOT_LANDED=限本线"]
+            warn, _ = LH.concretization_rate_rule(lines, "probe", True, Path(td) / "elsewhere")
+            if any("do not exist on disk" in w for w in warn) != expect:
+                return False, f"carrier fallback wrong ({name})"
+        lines = ["dual-channel", "METHOD_INCREMENT=", "  B1 新增，先看 notes/absent.py 再跑 tools/probe_tool.py ⇒ NOT_LANDED=限本线"]
+        warn, _ = LH.concretization_rate_rule(lines, "probe", True, Path(td) / "ev")
+        if any("do not exist on disk" in w for w in warn):
+            return False, "carrier fallback wrong (second spelling in entry resolves)"
+        repo = Path(td) / "repo"
+        repo.mkdir()
+        canon = repo / "REQ.md"
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(git[:3] + ["init", "-q"], check=True)
+        canon.write_text("「只读」 — U @ 01\n", encoding="utf-8")
+        subprocess.run(git + ["add", "REQ.md"], check=True)
+        subprocess.run(git + ["commit", "-qm", "v1"], check=True)
+        v1 = hashlib.sha256(canon.read_bytes()).hexdigest()
+        canon.write_text("「只读」 — U @ 01\n「停」 — U @ 02\n", encoding="utf-8")
+        subprocess.run(git + ["commit", "-qam", "v2"], check=True)
+        v2 = hashlib.sha256(canon.read_bytes()).hexdigest()
+        (repo / "prev.md").write_text(f"USER_REQUIREMENTS_CANONICAL=REQ.md sha256={v1}\n", encoding="utf-8")
+        notes, _ = LH.requirements_carry_rule(["PREDECESSOR_HANDOFF_ID=prev.md", f"USER_REQUIREMENTS_CANONICAL=REQ.md sha256={v2}"],
+                                              "probe", repo / "cur.md")
+        if notes:
+            return False, "pinned canonical revision not recovered from git: " + notes[0][-60:]
+        lines = ["USER_REQUIREMENTS_VERBATIM=", "「先验「证据」」 — U @ 01", "——",
+                 "「停」 + 粘贴件《附注》 — U @ 02"]
+        issues = []
+        words, _, _ = LH._requirements(lines, p, issues)
+        if issues or len(words) != 2:
+            return False, "separator or nested quote dropped a requirement"
+        denied = Path(td) / "private" / "check.md"
+        denied.parent.mkdir()
+        denied.write_text("test", encoding="utf-8")
+        try:
+            LH._req_bytes(denied)
+        except ValueError:
+            pass
+        else:
+            return False, "private marker accepted inside temporary root"
+    return True, "placeholder, receipt, non-disclosure, and requirement controls passed"
 
 
 def real_file_regression() -> tuple[bool, list[dict[str, object]]]:
@@ -256,8 +399,44 @@ def self_anchor_check() -> tuple[bool, list[str]]:
                 p = anchor_problem(m.group(1), m.group(2))
                 if p:
                     problems.append(f"{rel}:{n} {p}")
+    if not problems:
+        flat = " ".join((SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").split())
+        for phrase in CONTRACT_PHRASES:
+            if " ".join(phrase.split()) not in flat:
+                problems.append(f"SKILL.md: contract phrase missing (CONTRACT_PHRASES): {phrase[:48]}")
+    if not problems:
+        skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        block = re.search(r"(?ms)^METHOD_INCREMENT=\n.*?(?=^```)", skill)
+        if not block:
+            problems.append("missing METHOD_INCREMENT example")
+        else:
+            with tempfile.TemporaryDirectory() as td:
+                target = Path(td) / "example_20261212.md"
+                target.write_text("dual-channel\nPREDECESSOR_HANDOFF_ID=example\n" + block[0]
+                                  + "EVOLUTION_KERNEL=\nB99 outside ⇒ NOT_LANDED=other\n", encoding="utf-8")
+                proc = subprocess.run([sys.executable, "-B", str(LINT), str(target), "--json"],
+                                      capture_output=True, text=True, cwd=td,
+                                      env=hermetic_env(Path(td), {"SESSION_HANDOFF_ENTRIES": ""}))
+                reads = {r["rule_id"]: r for r in json.loads(proc.stdout)["rule_reads"]}
+                ids = ["A1", "B1", "C1"]
+                if ([h["entry"] for h in reads["concretization-rate"]["hits"]] != ids
+                        or reads["method-recursion"]["hits"][0]["entries"] != len(ids)
+                        or [h["match"] for h in reads["method-increment-landing"]["hits"]
+                            if h["context"] == "exit declared"] != ids):
+                    problems.append("method example unreadable or adjacent field counted")
+    if not problems:
+        if not re.search(r"(?m)^\s*A1\s+.*\S\s*@\s*\S", block[0]):
+            problems.append("standing ruling example lost its source anchor")
+        outline = (SKILL_DIR / "assets/handoff-outline.md").read_text(encoding="utf-8")
+        section = re.search(r"(?ms)^USER_REQUIREMENTS_VERBATIM=\n.*?(?=^```)", outline)
+        if not section:
+            problems.append("missing requirement example")
+        else:
+            issues = []
+            words, drops, _ = LH._requirements(section[0].splitlines(), SKILL_DIR / "example.md", issues)
+            if issues or len(words) != 2 or len(drops) != 1:
+                problems.append("outline quote or withdrawal not readable")
     return (not problems), problems
-
 
 
 RULE_DEF_RE = re.compile(r"^def (\w*_rule)\(", re.M)
@@ -293,6 +472,12 @@ FROZEN_FACES = (
     ("SELF_CHECK_EXPECT_SUBSTRINGS", "no_shrink", "", ""),
     ("SELF_CHECK_EXPECT_WARNING_SUBSTRINGS", "no_shrink", "", ""),
     ("EXPECTATIONS", "no_shrink", "", ""),
+    ("CONTRACT_PHRASES", "no_shrink", "", ""),
+)
+
+CONTRACT_PHRASES = (
+    "A separate evidence section alone does not satisfy this.",
+    "a handoff without this authority record is not ready for a receiver",
 )
 
 FACE_RENAMES: "dict[str, dict[str, str]]" = {}
@@ -671,7 +856,7 @@ DISCRIMINATION_MATRIX = [
         "id": "ML2.landing_floor",
         "fix": "地板之前的存量件不追溯：无出口条目在历史件上不报",
         "expect": 0,
-        "mutate": [("    if not _d or _d.group(1) < MI_LANDING_FLOOR:",
+        "mutate": [("    if _d.group(1) < MI_LANDING_FLOOR:",
                     "    if False:  # MUTANT")],
         "probe": "landing_below_floor_20260901",
         "read": "landing_missing",
@@ -810,7 +995,7 @@ DISCRIMINATION_MATRIX = [
         "id": "ML3.unbounded_entry_id",
         "fix": "METHOD_INCREMENT 条目编号不设位宽，三位及以上的号照常判出口",
         "expect": 1,
-        "mutate": [('?([A-Z]\\d+)[\\s\\u3000]")', '?([A-Z]\\d{1,2})[\\s\\u3000]")  # MUTANT')],
+        "mutate": [(r'([A-Z]-?\d+)(?=\s|$|[:：.、])', r'([A-Z]-?\d{1,2})(?=\s|$|[:：.、])')],
         "probe": "landing_three_digit_20261018",
         "read": "landing_missing",
         "rule": "method_increment_landing_rule",
@@ -861,9 +1046,31 @@ DISCRIMINATION_MATRIX = [
         "read": "landing_face",
         "rule": "method_increment_landing_rule",
     },
+    {
+        "id": "SEC1.other_diagnostics",
+        "fix": "A sensitive match must not reappear via another rule's context.",
+        "mutate": [("    if secret_errors:\n        errors =", "    if False:\n        errors =")],
+        "probe": "overlapping_diagnostics", "read": "canary_echo", "expect": False,
+        "rule": "secret_rule",
+    },
+    {
+        "id": "REQ1.decorated_quote",
+        "fix": "Nested notes and pasted attachments preserve the exact quoted obligation.",
+        "mutate": [('if rest.startswith(("（", "(")):', 'if False:')],
+        "probe": "decorated_quote", "read": "carried_count", "expect": 1,
+        "rule": "requirements_carry_rule",
+    },
+    {
+        "id": "REQ2.ambiguous",
+        "fix": "Two distinct possible predecessors require reconciliation before comparison.",
+        "mutate": [('names = _predecessor_names(refs[0])', 'names = _predecessor_names(refs[0])[:1]')],
+        "probe": "ambiguous_predecessor", "read": "ambiguous", "expect": True,
+        "rule": "requirements_carry_rule",
+    },
 ]
 
 MATRIX_REGISTERED_IDS = frozenset({
+    "SEC1.other_diagnostics", "REQ1.decorated_quote", "REQ2.ambiguous",
     "S1.form_command", "S1.form_comment", "S1.form_same_basename", "S1.wired_retired",
     "S3.home_path", "S2.section_scope", "S2.boundary_is_structural", "S2.skip_disambiguated",
     "ST4.fence_is_boundary", "N3.empty_glob_distinguished", "P1.by_reference",
@@ -888,6 +1095,13 @@ def _probe_inputs(kind, tmp):
     duty = "receiver outcome receipt required.\n"
     method = str(tmp / "method.py")
     action = str(tmp / "action.sh")
+    if kind == "overlapping_diagnostics":
+        return ("<Bearer " + "Q" * 48 + ">\n" + duty, {}, {})
+    if kind in ("decorated_quote", "ambiguous_predecessor"):
+        source = "USER_REQUIREMENTS_VERBATIM=\n「只读」（节选（12%））+ 粘贴件《摘录》 — src @ 01\n"
+        ref = "a.md（前件）" if kind == "decorated_quote" else "a.md b.md"
+        return ("PREDECESSOR_HANDOFF_ID=" + ref + "\n" + source + "\n" + duty,
+                {str(tmp / "a.md"): source, str(tmp / "b.md"): source}, {})
     if kind == "action_point":
         return ("dual-channel\n## METHOD_INCREMENT\n新增 B1：载体 " + method + "\n" + duty,
                 {method: "pass\n", action: "python3 " + method + "\n"},
@@ -987,6 +1201,14 @@ def _probe_inputs(kind, tmp):
 
 
 def _extract(result, what):
+    if what == "canary_echo":
+        if "exposed-secret" not in result["attribution"]["errors"]:
+            raise RuntimeError("sensitive canary not detected")
+        return "Q" * 15 in json.dumps(result)
+    if what == "carried_count":
+        return next(r for r in result["rule_reads"] if r["rule_id"] == "requirements-carry")["hits"][0]["carried"]
+    if what == "ambiguous":
+        return any("ambiguous predecessor" in m for m in result["warnings"])
     if what == "restart_warning":
         return any("no explicit method relation parsed" in str(w) for w in result.get("warnings", []))
     reads = {r["rule_id"]: r for r in result.get("rule_reads", [])}
@@ -1325,7 +1547,10 @@ def _readout_session(tmp: Path, handoff: Path) -> Path:
         {"type": "user", "isSidechain": False, "timestamp": "2026-11-12T00:00:00Z",
          "message": {"content": "你接手交接。唯一来源：" + str(recv)}},
         a(1, "2026-11-12T00:00:01Z", "Bash", {"command": "shasum -a 256 " + str(recv)}, "m1"),
-        a(2, "2026-11-12T00:00:02Z", "Bash", {"command": "cat " + str(recv)}, "m2"),
+        a(2, "2026-11-12T00:00:02Z", "Bash", {"command": "/bin/cat " + str(recv)}, "m2"),
+        {"type": "user", "timestamp": "2026-11-12T00:00:02.2Z",
+         "toolUseResult": {"stdout": "prev\n"},
+         "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "content": "prev\n"}]}},
         env("2026-11-12T00:00:02.5Z", "/home/probe/proj", "/home/probe"),
         env("2026-11-12T00:00:02.6Z", "/home/probe", "/home/probe/proj"),
         a(3, "2026-11-12T00:00:03Z", "Bash", {"command": "mkdir -p $TMPDIR/x && rm -rf $TMPDIR/x"}, "m3"),
@@ -1338,6 +1563,240 @@ def _readout_session(tmp: Path, handoff: Path) -> Path:
     s = tmp / "00000000-0000-4000-8000-000000000000.jsonl"
     s.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
     return s
+
+
+def _readout_v3_controls(ro, tmp: Path, env: dict, td: str) -> list:
+    bad = []
+    name = "HANDOFF_V3CTL_20261130_RUN21.md"; h = "/x/" + name
+    def recs(tool, inp, err=False, extra=(), *, opening=h, cwd="/x", output="正文", details=None,
+             omit_result=False, omit_details=False):
+        if details is None and not omit_details:
+            if tool == "Bash":
+                details = {"stdout": "" if err else output}
+            elif tool == "Read":
+                details = {"type": "text", "file": {"filePath": inp["file_path"], "content": output}}
+        r = [{"type": "attachment", "attachment": {"type": "environment", "snapshot": {"workingDirectory": cwd}}},
+             {"type": "user", "timestamp": "2026-11-30T00:00:00Z", "message": {"content": "你接手 " + opening}},
+             {"type": "assistant", "timestamp": "2026-11-30T00:00:01Z", "message": {"id": "m1", "usage": {"output_tokens": 1},
+              "content": [{"type": "tool_use", "id": "t1", "name": tool, "input": inp}]}}]
+        if not omit_result:
+            r.append({"type": "user", "timestamp": "2026-11-30T00:00:02Z", "toolUseResult": details,
+                      "message": {"content": [
+                          {"type": "tool_result", "tool_use_id": "t1", "is_error": err, "content": output}]}})
+        return r + list(extra)
+    for tag, tool, inp, err, want in (
+            ("pos Read", "Read", {"file_path": h}, False, "body=1@0"),
+            ("neg cat .sha256", "Bash", {"command": "/bin/cat %s.sha256" % h}, False, "body=0"),
+            ("neg Read is_error", "Read", {"file_path": h}, True, "body=0"),
+            ("pos cat", "Bash", {"command": "/bin/cat '%s'" % h}, False, "body=1@0"),
+            ("neg cat is_error", "Bash", {"command": "/bin/cat '%s'" % h}, True, "body=0"),
+            ("neg Read same name other path", "Read", {"file_path": "/other/" + name}, False, "body=0")):
+        got = ro.receive(ro.Window(recs(tool, inp, err)))
+        if (" %s " % want) not in got + " ":
+            bad.append("receive %s: want %s got %s" % (tag, want, got))
+    for tag, tool, inp, opts, want in (
+            ("wrong cwd", "Bash", {"command": "/bin/cat " + name}, {"cwd": "/other"}, "body=0"),
+            ("right cwd", "Bash", {"command": "/bin/cat " + name}, {}, "body=1@0"),
+            ("unknown cwd", "Bash", {"command": "/bin/cat " + name}, {"cwd": ""}, "unverified=1@0"),
+            ("space in path", "Read", {"file_path": "/has space/" + name}, {"opening": "`/has space/" + name + "`"}, "body=1@0"),
+            ("same path using dot", "Bash", {"command": "/bin/cat /x/./" + name}, {}, "body=1@0"),
+            ("unbound reader", "Bash", {"command": "cat " + h}, {}, "unverified=1@0"),
+            ("different executable same name", "Bash", {"command": "/other/cat " + h}, {}, "unverified=1@0"),
+            ("shell status is not stdout", "Bash", {"command": "/bin/cat " + h},
+             {"output": "(Bash completed with no output)", "omit_details": True}, "unverified=1@0"),
+            ("missing result", "Read", {"file_path": h}, {"omit_result": True}, "unverified=1@0"),
+            ("skipped branch", "Bash", {"command": "true || /bin/cat " + h}, {"output": ""}, "body=0"),
+            ("redirected output", "Bash", {"command": "/bin/cat " + h + " >/dev/null"}, {"output": ""}, "body=0"),
+            ("masked failure", "Bash", {"command": "/bin/cat " + h + " || true"}, {"details": {"stdout": "", "stderr": "cannot open"}}, "body=0"),
+            ("later status fail with body", "Bash", {"command": "/bin/cat " + h + " && false"}, {"details": {"stdout": "正文"}, "err": True}, "body=1@0"),
+            ("read returned no body", "Read", {"file_path": h},
+             {"output": "File unchanged since last read.", "omit_details": True}, "unverified=1@0"),
+            ("empty file with status", "Read", {"file_path": h},
+             {"output": "File exists but is empty.", "details": {"type": "text", "file": {"filePath": h, "content": "", "numLines": 0}}}, "body=0"),
+            ("other result object", "Read", {"file_path": h},
+             {"details": {"type": "text", "file": {"filePath": "/other/" + name, "content": "other text"}}}, "body=0"),
+            ("native file details without visible body", "Read", {"file_path": h},
+             {"output": "Read metadata only", "details": {"type": "text", "file": {"filePath": h, "content": "正文"}}}, "unverified=1@0"),
+            ("native numbered body", "Read", {"file_path": h},
+             {"output": "    1→正文", "details": {"type": "text", "file": {"filePath": h, "content": "正文"}}}, "body=1@0"),
+            ("native numbered body with trailer", "Read", {"file_path": h},
+             {"output": "    1→正文\n<system-reminder>attachment</system-reminder>",
+              "details": {"type": "text", "file": {"filePath": h, "content": "正文"}}}, "body=1@0"),
+            ("corrupted numbered body with trailer", "Read", {"file_path": h},
+             {"output": "    1→其他正文\n<system-reminder>attachment</system-reminder>",
+              "details": {"type": "text", "file": {"filePath": h, "content": "正文"}}}, "unverified=1@0"),
+            ("stdout missing from visible result", "Bash", {"command": "/bin/cat " + h},
+             {"output": "", "details": {"stdout": "正文"}}, "unverified=1@0"),
+            ("opening also names receipt", "Read", {"file_path": h},
+             {"opening": h + " 回执写到 /x/receipts/" + name[:-3] + ".receipt.md"}, "body=1@0"),
+            ("opening receipt listed first", "Read", {"file_path": h},
+             {"opening": "/x/receipts/" + name[:-3] + ".receipt.md 前件回执；唯一来源 " + h}, "body=1@0"),
+            ("opening also names supplement", "Read", {"file_path": h},
+             {"opening": h + " 另读 /x/" + name[:-3] + ".SUPPLEMENT_01.md"}, "body=1@0"),
+            ("read of receipt is not handoff body", "Read", {"file_path": "/x/receipts/" + name[:-3] + ".receipt.md"},
+             {"opening": h + " 回执 /x/receipts/" + name[:-3] + ".receipt.md"}, "body=0"),
+            ("two distinct handoffs stay ambiguous", "Read", {"file_path": h},
+             {"opening": h + " 前件 /x/HANDOFF_V3CTL_20261129_RUN20.md"}, "unverified=1@0")):
+        got = ro.receive(ro.Window(recs(tool, inp, **opts)))
+        if want not in got.split():
+            bad.append("receive %s: want %s got %s" % (tag, want, got))
+    before_open = recs("Read", {"file_path": h})
+    for record in before_open:
+        record["timestamp"] = "2026-11-30T00:00:00Z"
+    if "body=0" not in ro.receive(ro.Window([before_open[0], *before_open[2:], before_open[1]])).split():
+        bad.append("receive counted a prior read that shared the opening timestamp")
+    for stamp in ("", "invalid", "2026-11-29T23:59:59Z", "2026-11-29T19:00:00-05:00"):
+        sample = recs("Read", {"file_path": h})
+        sample[2]["timestamp"] = stamp
+        reading = ro.receive(ro.Window(sample)).split()
+        if not {"body=0", "unverified=1@0"} <= set(reading):
+            bad.append("receive credited a missing, inverted or tied call time")
+    q = lambda t: {"type": "attachment", "isSidechain": False, "timestamp": "2026-11-30T00:01:00Z",
+                   "attachment": {"type": "queued_command", "prompt": t, "commandMode": "prompt", "origin": {"kind": "human"}}}
+    w = ro.Window(recs("Bash", {"command": "ls"}, extra=(q("等下，先停"), q("<task-notification> x"))))
+    if len(w.humans) != 2:
+        bad.append("queued_command humans=%d (want 2: opening + one interjection; notification excluded)" % len(w.humans))
+    cx = tmp / "rollout_format.jsonl"
+    cx.write_text("\n".join(json.dumps(x) for x in (
+        {"timestamp": "2026-11-30T00:00:00Z", "type": "session_meta", "payload": {}},
+        {"timestamp": "2026-11-30T00:00:01Z", "type": "response_item", "payload": {"type": "function_call"}})) + "\n", encoding="utf-8")
+    rc = subprocess.run([sys.executable, "-B", str(READOUT), "--session", str(cx), "--prior", ","], capture_output=True, text=True, env=env, cwd=td)
+    if "UNSUPPORTED_HOST(rollout)" not in rc.stdout or "READOUT_PATTERNS" in rc.stdout or "READOUT_RECOMPUTE" not in rc.stdout:
+        bad.append("rollout-format transcript not declared UNSUPPORTED_HOST: " + rc.stdout[:120])
+    z = tmp / "zero_tools.jsonl"
+    z.write_text(json.dumps({"type": "user", "timestamp": "2026-11-30T00:00:00Z", "message": {"content": "hi"}}) + "\n", encoding="utf-8")
+    rz = subprocess.run([sys.executable, "-B", str(READOUT), "--session", str(z), "--prior", ","], capture_output=True, text=True, env=env, cwd=td)
+    if ro.LP.PATTERNS and "READOUT_PATTERNS NOT_MEASURED" not in rz.stdout:
+        bad.append("zero-tool supported transcript not NOT_MEASURED: " + rz.stdout[:120])
+    long_msg = "我说过很多次，" + "x" * 700 + " 写交接件"
+    hu = ro.human(ro.Window(recs("Bash", {"command": "ls"}, extra=(q(long_msg),))))
+    if not hu.startswith("switch=无 restate=0/"):
+        bad.append("human: >600-char message counted for switch/restate (want ignored): " + hu)
+    hs = ro.human(ro.Window(recs("Bash", {"command": "ls"}, extra=(q("我说过了，写交接件"),))))
+    if not hs.startswith("switch=有 restate=1/"):
+        bad.append("human: short switch+restate message not counted: " + hs)
+    def skill_rec(inp):
+        return {"type": "assistant", "timestamp": "2026-11-30T00:00:03Z", "message": {"id": "m2", "usage": {"output_tokens": 5},
+                "content": [{"type": "tool_use", "id": "t2", "name": "Skill", "input": inp}]}}
+    cneg = ro.cost(ro.Window(recs("Bash", {"command": "ls"}, extra=(skill_rec({"skill": "audit-response", "args": "about session-handoff"}),))), [name])
+    if cneg != "segment=NONE":
+        bad.append("cost: another skill whose args mention session-handoff started the segment: " + cneg)
+    cpos = ro.cost(ro.Window(recs("Write", {"file_path": h, "content": "x"})), [name])
+    if not cpos.startswith("tok_share="):
+        bad.append("cost: Write to the handoff did not start the segment: " + cpos)
+    for tag, text, want_none in (("开场白", "# x\n\n## 开场白\n\n```text\n你接手 X\n```\n", False),
+                                 ("Opening", "# x\n\n## 12. Copyable New-Session Opening\n\n### note\n\n~~~\n你接手 X\n~~~\n", False),
+                                 ("no-opening", "# x\n\n## 开场白\n\n没有代码块\n\n## 下一节\n\n```text\n别的\n```\n", True)):
+        fp = tmp / ("HANDOFF_OPEN_%d_20261130_RUN21.md" % len(tag.encode())); fp.write_text(text, encoding="utf-8")
+        got_none = "opening=NONE" in ro.size(fp)
+        if got_none != want_none:
+            bad.append("size opening %s: NONE=%s (want %s)" % (tag, got_none, want_none))
+    return bad
+
+
+def _verification_evidence_controls(ro, tmp: Path, env: dict) -> list[str]:
+    bad = []
+    h = tmp / "HANDOFF_VERIFY_20261206.md"
+    source = tmp / "graph-input.txt"
+    source.write_text("row A\nrow B\n", encoding="utf-8")
+    checker = tmp / "check_graph_input.py"
+    checker.write_text(
+        "import hashlib,json,sys\n"
+        "from pathlib import Path\n"
+        "p=Path(sys.argv[1]); raw=p.read_bytes(); n=len(raw.splitlines()); code=Path(__file__)\n"
+        "print('VERIFY_RESULT '+json.dumps(dict(id='graph', input=str(p), "
+        "entry=str(code), entry_sha256=hashlib.sha256(code.read_bytes()).hexdigest(), "
+        "sha256=hashlib.sha256(raw).hexdigest(), n=n, total=n, status='PASS' if n else 'FAIL')))\n",
+        encoding="utf-8",
+    )
+    argv = [sys.executable, str(checker), str(source)]
+    command = shlex.join(argv)
+    scope = dict(
+        id="graph", cwd=str(tmp), entry=str(checker), entry_sha256=hashlib.sha256(checker.read_bytes()).hexdigest(),
+        input=str(source), sha256=hashlib.sha256(source.read_bytes()).hexdigest(), total=2,
+    )
+    body = "```bash\n# 生产入口（期望 OK；实跑 2/2）\n# VERIFY_SCOPE " + json.dumps(scope) + "\n" + command + "\n```\n"
+    h.write_text(body, encoding="utf-8")
+    actual = subprocess.run(argv, cwd=tmp, capture_output=True, text=True, env=env, check=True).stdout
+    result = json.loads(actual.removeprefix("VERIFY_RESULT "))
+    def returned(**changes):
+        return "VERIFY_RESULT " + json.dumps({**result, **changes})
+
+    for tag, write_body, order, args, stdout, failed, expected in (
+            ("exact", body, ("write", "run"), command, actual, False, "confirmed=1/1 invalid=0 unverified=0"),
+            ("other command", body, ("write", "run"), command + " --subset", actual, False, "confirmed=0/1 invalid=0 unverified=1"),
+            ("old run", body, ("run", "write"), command, actual, False, "confirmed=0/1 invalid=0 unverified=1"),
+            ("different revision", body + "substantive edit\n", ("write", "run"), command, actual, False, "confirmed=0/1 invalid=0 unverified=1"),
+            ("scope input edited", body, ("write", "run", "input"), command, actual, False, "confirmed=0/1 invalid=0 unverified=1"),
+            ("stale input digest", body, ("write", "input", "run"), command, actual, False, "confirmed=0/1 invalid=1 unverified=0"),
+            ("overlapping input writes", body, ("write", "input", "input_old", "run"),
+             command, actual, False, "confirmed=0/1 invalid=0 unverified=1"),
+            ("ambiguous input alias", body, ("write", "alias", "run"),
+             command, actual, False, "confirmed=0/1 invalid=0 unverified=1"),
+            ("wrong cwd", body, ("write", "run"), command, actual, False, "confirmed=0/1 invalid=1 unverified=0"),
+            ("unknown cwd", body, ("write", "run"), command, actual, False, "confirmed=0/1 invalid=0 unverified=1"),
+            ("unrelated count", body, ("write", "run"), command, "selector found no items\nlogs checked 2/2\n", False, "confirmed=0/1 invalid=0 unverified=1"),
+            ("different input hash", body, ("write", "run"), command, returned(sha256="0" * 64), False, "confirmed=0/1 invalid=1 unverified=0"),
+            ("wrong entry with cached result", body, ("write", "run"),
+             shlex.join([sys.executable, str(tmp / "other.py"), str(source)]), actual, False, "confirmed=0/1 invalid=1 unverified=0"),
+            ("shadow interpreter", body, ("write", "run"),
+             shlex.join([str(tmp / "other" / "python3"), str(checker), str(source)]), actual, False, "confirmed=0/1 invalid=0 unverified=1"),
+            ("empty selector", body, ("write", "run"), command, returned(n=0,total=0) + "\nlogs checked 2/2\n", False, "confirmed=0/1 invalid=1 unverified=0"),
+            ("reported count differs", body, ("write", "run"), command, returned(n=1), False, "confirmed=0/1 invalid=1 unverified=0"),
+            ("failed verdict with rc=0", body, ("write", "run"), command, returned(status="FAIL"), False, "confirmed=0/1 invalid=1 unverified=0"),
+            ("duplicate verdict", body, ("write", "run"), command, returned().replace('"status": "PASS"', '"status": "FAIL", "status": "PASS"'), False, "confirmed=0/1 invalid=0 unverified=1"),
+            ("non-zero exit with count", body, ("write", "run"), command, actual, True, "confirmed=0/1 invalid=1 unverified=0"),
+            ("masked stage", body, ("write", "run"), command + " || true", actual, False, "confirmed=0/1 invalid=0 unverified=1"),
+            ("missing exit status", body, ("write", "run"), command, actual, None, "confirmed=0/1 invalid=0 unverified=1"),
+            ("packaged proof missing", body, ("write",), command, None, False, "confirmed=0/1 invalid=0 unverified=1")):
+        handoff_body = body.replace(command, args) if tag in ("masked stage", "wrong entry with cached result", "shadow interpreter") else body
+        if handoff_body != body:
+            write_body = handoff_body
+        run_details = {"stdout": stdout} if stdout is not None else None
+        settings = {
+            "write": ("Write", {"file_path": str(h), "content": write_body}, False, None),
+            "input": ("Write", {"file_path": str(source), "content": "updated\n"}, False, None),
+            "input_old": ("Write", {"file_path": str(source), "content": source.read_text(encoding="utf-8")}, False, None),
+            "alias": ("Write", {"file_path": str(tmp / "sub" / ".." / source.name), "content": "updated\n"}, False, None),
+            "run": ("Bash", {"command": args}, failed, run_details),
+        }
+        cwd = "" if tag == "unknown cwd" else str(tmp.parent if tag == "wrong cwd" else tmp)
+        rows = [{"type": "attachment", "timestamp": "2026-12-06T00:00:00Z",
+                 "attachment": {"type": "environment", "snapshot": {"workingDirectory": cwd}}}]
+        for index, op in enumerate(order, 1):
+            tool, inp, error, details = settings[op]
+            rows += [
+                {"type": "assistant", "timestamp": "2026-12-06T00:00:0%dZ" % (2 * index - 1), "message": {
+                    "content": [{"type": "tool_use", "id": op, "name": tool, "input": inp}]}},
+                {"type": "user", "timestamp": "2026-12-06T00:00:0%dZ" % (2 * index), "toolUseResult": details,
+                 "message": {"content": [{"type": "tool_result", "tool_use_id": op, "is_error": error, "content": "result"}]}},
+            ]
+        if tag == "overlapping input writes":
+            first_call, first_result, second_call, second_result = rows[3:7]
+            rows[3:7] = [first_call, second_call, second_result, first_result]
+        got = ro.verification_readout(ro.Window(rows), h, ro.handoff_body(handoff_body))
+        if got is None or not got.startswith(expected):
+            bad.append("verification %s: want %s got %s" % (tag, expected, got))
+        if tag == "exact":
+            trace = tmp / "verification-evidence.jsonl"
+            trace.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+            run = subprocess.run(
+                [sys.executable, "-B", str(READOUT), "--session", str(trace), "--handoff", str(h), "--prior", ","],
+                capture_output=True, text=True, env=env, cwd=tmp,
+            )
+            if run.returncode or "READOUT_VERIFY " + expected not in run.stdout:
+                bad.append("verification exact result must reach the readout CLI")
+    for header, other, warning in (
+            ("期望 OK；实跑 0/0", "printf '4/4'", True),
+            ("期望 OK", "printf '1/1'", True),
+            ("期望 OK；实跑 ０/３", "check", False)):
+        issues, _ = LH.expectation_reading_rule(["```bash", "# " + header, other, "```"], "fixture")
+        if bool(issues) != warning:
+            bad.append("verification reported reading rejected or accepted incorrectly: " + header)
+    issues, _ = LH.expectation_reading_rule(["```text", "首动作完成判据：期望 PASS", "```"], "fixture")
+    if issues:
+        bad.append("verification flagged a prose fence as a Bash verification block")
+    return bad
 
 
 def readout_face_check():
@@ -1361,6 +1820,7 @@ def readout_face_check():
         sess = _readout_session(tmp, handoff)
         cmd = [sys.executable, "-B", str(READOUT), "--session", str(sess), "--handoff", str(handoff), "--prior", ","]
         env = hermetic_env(tmp)
+        bad.extend(_verification_evidence_controls(ro, tmp, env))
         r1 = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=td)
         r2 = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=td)
         out = r1.stdout.splitlines()
@@ -1420,6 +1880,7 @@ def readout_face_check():
         rb2 = next((x["decision"] for x in json.loads(le.stdout)["rule_reads"] if x["rule_id"] == "readout-block"), "")
         if not rb2.startswith("WARN emitted"):
             bad.append("readout-block missed an edit after paste: " + rb2[:80])
+        bad += _readout_v3_controls(ro, tmp, env, td)
         mut = tmp / "mut"
         if not lp.PATTERNS:
             bad_note = "negative control skipped: no registered patterns in this install"
