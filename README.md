@@ -35,15 +35,24 @@ Switching sessions is where long agent work quietly loses ground:
 - **Capability, not just state.** A *method increment* carries what this session learned — standing rulings with a
   verbatim-source anchor, methods that worked, methods that failed and where. An *evolution kernel* carries an
   integrated, anchored base across generations, with a budget so it cannot grow without bound.
+- **Each handoff is checked against its predecessor.** The user's requirements must arrive verbatim (inline, or as
+  a canonical file pinned by sha256), and settled routes (`DO_NOT_REOPEN_UNLESS_TRIGGERED`) must be kept, pointed to,
+  or retired with a reason. Anything dropped silently is named by the lint — this is where decisions used to drift
+  between sessions.
+- **A fresh reader tries it before it ships.** The writer hands only the file path to a context-free reader
+  (`assets/cold-read-probe.md`), compares its answers with the sources, repairs critical gaps, and records the result
+  as `COLD_READ=`.
 - **A feedback loop.** The receiving session writes a short *receiver outcome receipt* — did it start on the right
   action, did it have to re-ask anything — the only signal that shows whether a handoff actually worked.
 - **An advisory lint** that catches what can be caught mechanically (exposed secrets, unfilled placeholders,
-  unresolvable anchors, bare counts of live sets, a missing receipt duty, …) and always reports what it searched.
+  unresolvable anchors, bare counts of live sets, dropped requirements or settled routes, a missing receipt duty, …)
+  and always reports what it searched.
 
 ## Quick start
 
 1. Copy or clone this directory into the skills folder your agent loads skills from.
-2. At a session boundary, ask the agent for a handoff — it follows `SKILL.md` — or fill in `assets/handoff-outline.md`.
+2. At a session boundary, ask the agent for a handoff — it follows `SKILL.md`, including the cold read by a fresh
+   reader — or fill in `assets/handoff-outline.md`.
 3. Lint it:
 
    ```bash
@@ -57,16 +66,21 @@ Switching sessions is where long agent work quietly loses ground:
 
 | Measured | Not measured |
 |---|---|
-| handoff form — 18 lint rules (9 with a registered test showing they catch their target failure) | whether the handoff's content is true |
+| handoff form — 21 lint rules plus one gate; 12 of the 21 have a registered test whose reading changes when the fix is removed (41 registered fixes in all) | whether the handoff's content is true |
+| one edge per handoff: requirements and settled routes carried from the named predecessor | earlier links in the chain — each edge is checked when its own handoff is written |
 | a progress readout computed from the session transcript, reproducible byte-for-byte (`scripts/handoff_readout.py`) | whether the readout's detectors are valid for your sessions — register and gate your own lessons |
 | whether the receiving session's first tool calls read the handoff file | whether the receiver understood it or resumed correctly |
-| — | whether this skill reduces repeated mistakes compared with a plain summary (not yet tested) |
+| — | whether this skill reduces repeated mistakes compared with a plain summary: a pre-registered before/after experiment on the author's own handoffs is running, with no result yet |
 
 Run the readout after the handoff's last edit and paste its output under `PROGRESS_AXIS=`:
 
 ```bash
 python3 scripts/handoff_readout.py --session "/path/to/session.jsonl" --handoff "/path/to/HANDOFF_billing-migration.md"
 ```
+
+`READOUT_COST` reports two shares of the session's output: `tok_share` spans everything from the first to the last
+handoff action, so task work done in between inflates it (an upper bound); `attr_share` counts only the messages that
+act on the handoff itself. Quote `attr_share` as the cost of writing a handoff.
 
 The public lesson table is empty, so per-lesson counts print `无登记模式` ("no registered patterns") until you add
 yours; every other line works as shipped. Name handoffs `HANDOFF_*.md`: the receive line only recognizes that pattern,
@@ -140,11 +154,16 @@ pass:
 SKILL.md                                             the contract the agent follows
 references/handoff-method.md                         method detail: dimensions, authority axes, receiver activation
 references/window-altitude-and-method-increment.md   multi-window fields: altitude, method increment, evolution kernel
+references/readout.md                                readout lines, their meaning, and how to register your own lessons
 assets/handoff-outline.md                            a fill-in outline
+assets/cold-read-probe.md                            the questions a fresh reader answers before the handoff ships
 scripts/lint_handoff.py                              advisory lint (ERROR / WARN / HINT tiers)
+scripts/handoff_readout.py                           progress, receive and cost readout from a session transcript
+scripts/lesson_patterns.py · lesson_detectors.py     the (empty) public lesson table and its detectors
 scripts/version_axis_check.py                        version axis: declaration sites agree; every contract-face commit is claimed
 tests/run_tests.py                                   fixtures, discrimination matrix, judge faces, frozen-face ratchet
 tests/fixtures/                                      test inputs
+VERSION_LEDGER.md · CHANGELOG.md                     version claims · release notes
 ```
 
 ## Verify
