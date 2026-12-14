@@ -7,7 +7,7 @@ description: Use when this session must hand its work to a fresh session, model,
 
 <!--
 CONTRACT_VERSION = 2.3
-CARRIER_VERSION  = 2.11.4
+CARRIER_VERSION  = 2.12.0
 PROGRESS_AXIS_RULE=$SKILL_ROOT/scripts/lint_handoff.py:progress_axis_rule
 METHOD_INCREMENT_LANDING=$SKILL_ROOT/scripts/lint_handoff.py:method_increment_landing_rule
 RETIREMENT_OBSERVER=$SKILL_ROOT/scripts/lint_handoff.py:concretization_rate_rule
@@ -99,6 +99,7 @@ REOPEN_TRIGGERS=
 - `REVALIDATE_NOW` lists only the fresh verification the current first work cycle genuinely needs.
 - `CARRY_FORWARD_AS_ACCEPTED` means inherited as accepted **within the current task's scope** — not "never questionable" and not "still a fresh live fact".
 - `DO_NOT_REOPEN_UNLESS_TRIGGERED` applies to closed, rejected, or adequately sealed routes.
+- Settled routes carry forward: keep every predecessor `DO_NOT_REOPEN_UNLESS_TRIGGERED` item, point to the predecessor's whole list, or retire the item under `SUPERSEDED_OR_CORRECTED` with the reason. Lint `do-not-reopen-carry` checks the edge.
 - Typical reopen triggers: identity/SHA mismatch, an updated user decision, new conflicting evidence, expired live state, more than one current SOT, or the current task genuinely depending on that object.
 - When new evidence or stronger authority triggers revalidation, this boundary must never be used to block necessary verification.
 

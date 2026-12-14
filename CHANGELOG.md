@@ -3,6 +3,19 @@
 Versions follow `CARRIER_VERSION`. Earlier versions were developed in a private working copy; this repository
 begins at 2.4.24. Every release here has passed the acceptance run described in `README.md`.
 
+## 2.12.0 — 2026-12-14
+
+- Settled routes carry forward. New lint rule `do-not-reopen-carry` (WARN) compares one edge, predecessor → this
+  handoff: every predecessor `DO_NOT_REOPEN_UNLESS_TRIGGERED` item must be kept, covered by a pointer to the
+  predecessor's whole list, or retired under `SUPERSEDED_OR_CORRECTED` / `AUTHORITY_OR_STATE_CHANGED` with the
+  reason; anything else is named in the warning. Notes in parentheses may change; the item itself may not.
+- SKILL.md states the rule in one sentence, and `tests/run_tests.py` now fails if that sentence disappears.
+- Why: on a private corpus of 78 consecutive handoff pairs, 59% of settled items vanished silently between windows,
+  and a broken "all predecessor items" pointer dropped a whole chain twice.
+- Items are split only outside parentheses (real notes contain separators). Controls: a carried copy of each of the
+  78 real lists raises nothing, removing one item raises exactly that item; two new fixtures, two discrimination
+  probes, six mutants of the rule all caught.
+
 ## 2.11.4 — 2026-12-14
 
 - `READOUT_COST` gains `attr_share` / `attr_tok`: the output share of messages that act on the handoff itself

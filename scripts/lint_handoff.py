@@ -13,7 +13,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-CARRIER_VERSION = "2.11.4"
+CARRIER_VERSION = "2.12.0"
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 SKILL_ROOT_TOKEN = "$SKILL_ROOT"
@@ -1542,6 +1542,107 @@ def requirements_carry_rule(lines: list[str], corpus: str, path=None) -> tuple[l
                               hits, corpus, "WARN: check source and authority" if warnings else decision)
 
 
+DNR_KEY = "DO_NOT_REOPEN_UNLESS_TRIGGERED"
+DNR_DECLARE_KEYS = ("SUPERSEDED_OR_CORRECTED", "AUTHORITY_OR_STATE_CHANGED")
+DNR_POINTER_RE = re.compile(r"前件全部|同前件|见前件|沿用前件|(?i:all\s+predecessor\s+items|predecessor'?s\s+(?:full\s+)?list)")
+DNR_EMPTY_RE = re.compile(r"(?i)\s*(?:none|n/?a|无|—|-)?\s*[。.]?\s*")
+
+
+def _field_text(lines, key):
+    out, on = [], False
+    for l in lines:
+        m = re.match(r"^\s*([A-Z][A-Z0-9_]{3,})\s*=(.*)$", l)
+        if m:
+            on = m.group(1) == key
+            if on:
+                out.append(m.group(2))
+            continue
+        if l.lstrip().startswith(("#", "```", "~~~")):
+            on = False
+            continue
+        if on:
+            out.append(l)
+    return "\n".join(out).strip() if out else None
+
+
+def _dnr_core(s):
+    prev = None
+    while prev != s:
+        prev, s = s, re.sub(r"[（(][^（）()]*[）)]", "", s)
+    s = re.split(r"[（(]", s, 1)[0]
+    return re.sub(r"[\s`*「」『』“”\"'·•]+", "", s).strip("-—;；。,，:：")
+
+
+def _dnr_items(text):
+    parts, buf, depth = [], [], 0
+    for ch in text or "":
+        if ch in "（(":
+            depth += 1
+        elif ch in "）)":
+            depth = max(0, depth - 1)
+        if depth == 0 and ch in "·；;\n":
+            parts.append("".join(buf)); buf = []
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+    items = []
+    for raw in parts:
+        raw = re.sub(r"^\s*(?:[-*•]|\d+[.)、]|[①-⑳])\s*", "", raw).strip()
+        if raw and not DNR_POINTER_RE.search(raw) and len(_dnr_core(raw)) >= 3:
+            items.append(raw)
+    return items
+
+
+def do_not_reopen_carry_rule(lines: list[str], corpus: str, path=None) -> tuple[list[str], RuleRead]:
+    issues = []
+    here = Path(path or "handoff.md")
+    refs = [l.split("=", 1)[1].strip() for l in lines if re.match(r"^\s*PREDECESSOR_HANDOFF_ID\s*=", l)]
+    decision, before = "SKIP: no comparable predecessor", None
+    if len(refs) == 1:
+        cands = _predecessor_names(refs[0])
+        if len(cands) == 1:
+            try:
+                pred = resolve_path_token(cands[0], here.parent)
+                if not pred.is_file():
+                    decision = "SKIP: predecessor not on disk"
+                elif not (here.exists() and pred.samefile(here)):
+                    before = _req_bytes(pred).decode("utf-8-sig").splitlines()
+            except (OSError, ValueError, RuntimeError):
+                decision = "SKIP: predecessor unreadable"
+    hits = [{"of": 0, "carried": 0, "by_pointer": 0, "declared": 0, "missing": []}]
+    if before is not None:
+        old = _field_text(before, DNR_KEY)
+        wanted = _dnr_items(old) if old and not DNR_EMPTY_RE.fullmatch(old) else []
+        if not wanted:
+            decision = "SKIP: predecessor has no DO_NOT_REOPEN items"
+        else:
+            now = _field_text(lines, DNR_KEY) or ""
+            now_core = _dnr_core(now)
+            declared = _dnr_core("\n".join(_field_text(lines, k) or "" for k in DNR_DECLARE_KEYS))
+            pointer = bool(DNR_POINTER_RE.search(now))
+            h = hits[0]
+            h["of"] = len(wanted)
+            for it in wanted:
+                c = _dnr_core(it)
+                if c in now_core:
+                    h["carried"] += 1
+                elif c in declared or (len(c) >= 8 and c[:8] in declared):
+                    h["declared"] += 1
+                elif pointer:
+                    h["by_pointer"] += 1
+                else:
+                    h["missing"].append(it[:60])
+            decision = "compared immediate predecessor"
+            if h["missing"]:
+                shown = " · ".join(h["missing"][:5]) + (" …" if len(h["missing"]) > 5 else "")
+                issues.append(f"{len(h['missing'])} predecessor item(s) neither carried nor retired: {shown} —— "
+                              "keep each verbatim, write the pointer 前件全部 DO_NOT_REOPEN 项, or retire it under "
+                              "SUPERSEDED_OR_CORRECTED with the reason")
+    warnings = [DNR_KEY + ": " + x for x in issues]
+    return warnings, RuleRead("do-not-reopen-carry", ["predecessor DO_NOT_REOPEN items carried, pointed to, or retired with a reason"],
+                              hits, corpus, "WARN: settled routes dropped silently" if warnings else decision)
+
+
 def evolution_kernel_rule(lines: list[str], corpus: str, path=None) -> tuple[list[str], RuleRead]:
     warnings: list[str] = []
     rid = "evolution-kernel"
@@ -2450,6 +2551,10 @@ def lint(path: Path) -> dict[str, object]:
     _take(hints, hint_by, ["USER_REQUIREMENTS_VERBATIM format: " + x
                            for x in (req_read.hits[0].get("format") or [] if req_read.hits else [])], req_read.rule_id)
     rule_reads.append(req_read)
+
+    dnr_warnings, dnr_read = do_not_reopen_carry_rule(lines, corpus, path)
+    _take(warnings, warn_by, dnr_warnings, dnr_read.rule_id)
+    rule_reads.append(dnr_read)
 
     kernel_warnings, kernel_read = evolution_kernel_rule(lines, corpus, path)
     _take(warnings, warn_by, kernel_warnings, kernel_read.rule_id)

@@ -43,7 +43,7 @@ def hermetic_env(home: Path, extra: "dict | None" = None) -> dict:
     env.update(extra or {})
     return env
 
-CARRIER_VERSION = "2.11.4"
+CARRIER_VERSION = "2.12.0"
 FIXTURES = TESTS_DIR / "fixtures"
 
 EXPECTATIONS: dict[str, dict[str, object]] = {
@@ -82,6 +82,14 @@ EXPECTATIONS: dict[str, dict[str, object]] = {
     "requirements-carry-drop-warn.md": {
         "status": "WARN",
         "note": "2.9.0: successor drops one predecessor requirement with no user deletion record ⇒ requirements-carry must warn.",
+    },
+    "dnr-drop-warn.md": {
+        "status": "WARN",
+        "note": "2.12.0: successor of requirements-carry-pred-good replaces the predecessor's settled route without a retirement record ⇒ do-not-reopen-carry must warn.",
+    },
+    "dnr-retired-good.md": {
+        "status": "CLEAN",
+        "note": "2.12.0: same replacement, but the reopened route is retired under SUPERSEDED_OR_CORRECTED with the reason ⇒ no warning.",
     },
     "requirements-carry-dropped-good.md": {
         "status": "CLEAN",
@@ -327,7 +335,29 @@ def self_check() -> tuple[bool, str]:
             pass
         else:
             return False, "private marker accepted inside temporary root"
-    return True, "placeholder, receipt, non-disclosure, and requirement controls passed"
+        (Path(td) / "dnr_pred.md").write_text(
+            "DO_NOT_REOPEN_UNLESS_TRIGGERED=旧网关切换 · 两类作废（grep 用 -P；整件 add（用户 ②））· effort sweep（被动读数已答）"
+            "· 评审 91\n  台账拆分\nREOPEN_TRIGGERS=x\n", encoding="utf-8")
+        dnr_head = ["PREDECESSOR_HANDOFF_ID=dnr_pred.md"]
+        full = "DO_NOT_REOPEN_UNLESS_TRIGGERED=旧网关切换 · 两类作废 · effort sweep（新注）· 评审 91 · 台账拆分"
+        for tag, body, want in (
+                ("carried (notes may change)", [full], []),
+                ("pointer", ["DO_NOT_REOPEN_UNLESS_TRIGGERED=前件全部 DO_NOT_REOPEN 项 · 新项"], []),
+                ("retired with reason", ["DO_NOT_REOPEN_UNLESS_TRIGGERED=旧网关切换 · 两类作废 · 评审 91 · 台账拆分",
+                                         "SUPERSEDED_OR_CORRECTED=effort sweep 重开：受控路线已获授权"], []),
+                ("silent drop", ["DO_NOT_REOPEN_UNLESS_TRIGGERED=旧网关切换 · 两类作废 · effort sweep"], ["评审 91", "台账拆分"]),
+                ("reworded", ["DO_NOT_REOPEN_UNLESS_TRIGGERED=旧网关切换 · 两类作废 · effort 扫描 · 评审 91 · 台账拆分"], ["effort sweep"]),
+                ("field missing", ["NEXT_GATE=x"], ["旧网关切换", "两类作废", "effort sweep", "评审 91", "台账拆分"])):
+            notes, read = LH.do_not_reopen_carry_rule(dnr_head + body, "probe", Path(td) / "dnr_cur.md")
+            missing = read.hits[0]["missing"]
+            if [m.split("（")[0].strip() for m in missing] != want or bool(notes) != bool(want):
+                return False, f"do-not-reopen-carry {tag}: want {want}, got {missing}"
+        for empty in ("无", "none", "N/A"):
+            (Path(td) / "dnr_none.md").write_text("DO_NOT_REOPEN_UNLESS_TRIGGERED=" + empty + "\n", encoding="utf-8")
+            notes, read = LH.do_not_reopen_carry_rule(["PREDECESSOR_HANDOFF_ID=dnr_none.md"], "probe", Path(td) / "dnr_cur.md")
+            if notes or not read.decision.startswith("SKIP"):
+                return False, f"do-not-reopen-carry: empty predecessor list ({empty}) produced a finding"
+    return True, "placeholder, receipt, non-disclosure, requirement and settled-route controls passed"
 
 
 def real_file_regression() -> tuple[bool, list[dict[str, object]], str]:
@@ -478,6 +508,7 @@ FROZEN_FACES = (
 CONTRACT_PHRASES = (
     "A separate evidence section alone does not satisfy this.",
     "a handoff without this authority record is not ready for a receiver",
+    "Settled routes carry forward",
 )
 
 FACE_RENAMES: "dict[str, dict[str, str]]" = {}
@@ -1067,10 +1098,25 @@ DISCRIMINATION_MATRIX = [
         "probe": "ambiguous_predecessor", "read": "ambiguous", "expect": True,
         "rule": "requirements_carry_rule",
     },
+    {
+        "id": "DNR1.depth_split",
+        "fix": "Separators inside a parenthetical note do not split a settled item (real handoffs nest them).",
+        "mutate": [('if depth == 0 and ch in "·；;\\n":', 'if ch in "·；;\\n":')],
+        "probe": "dnr_carry", "read": "dnr_missing", "expect": 1,
+        "rule": "do_not_reopen_carry_rule",
+    },
+    {
+        "id": "DNR2.pointer",
+        "fix": "A pointer to the predecessor's whole list carries every item.",
+        "mutate": [('pointer = bool(DNR_POINTER_RE.search(now))', 'pointer = False')],
+        "probe": "dnr_pointer", "read": "dnr_missing", "expect": 0,
+        "rule": "do_not_reopen_carry_rule",
+    },
 ]
 
 MATRIX_REGISTERED_IDS = frozenset({
     "SEC1.other_diagnostics", "REQ1.decorated_quote", "REQ2.ambiguous",
+    "DNR1.depth_split", "DNR2.pointer",
     "S1.form_command", "S1.form_comment", "S1.form_same_basename", "S1.wired_retired",
     "S3.home_path", "S2.section_scope", "S2.boundary_is_structural", "S2.skip_disambiguated",
     "ST4.fence_is_boundary", "N3.empty_glob_distinguished", "P1.by_reference",
@@ -1102,6 +1148,11 @@ def _probe_inputs(kind, tmp):
         ref = "a.md（前件）" if kind == "decorated_quote" else "a.md b.md"
         return ("PREDECESSOR_HANDOFF_ID=" + ref + "\n" + source + "\n" + duty,
                 {str(tmp / "a.md"): source, str(tmp / "b.md"): source}, {})
+    if kind in ("dnr_carry", "dnr_pointer"):
+        pred = "DO_NOT_REOPEN_UNLESS_TRIGGERED=旧网关切换 · 两类作废（grep 用 -P；整件 add）· 评审 91\n"
+        now = "旧网关切换 · 两类作废" if kind == "dnr_carry" else "前件全部 DO_NOT_REOPEN 项"
+        return ("PREDECESSOR_HANDOFF_ID=a.md\nDO_NOT_REOPEN_UNLESS_TRIGGERED=" + now + "\n" + duty,
+                {str(tmp / "a.md"): pred}, {})
     if kind == "action_point":
         return ("dual-channel\n## METHOD_INCREMENT\n新增 B1：载体 " + method + "\n" + duty,
                 {method: "pass\n", action: "python3 " + method + "\n"},
@@ -1207,6 +1258,8 @@ def _extract(result, what):
         return "Q" * 15 in json.dumps(result)
     if what == "carried_count":
         return next(r for r in result["rule_reads"] if r["rule_id"] == "requirements-carry")["hits"][0]["carried"]
+    if what == "dnr_missing":
+        return len(next(r for r in result["rule_reads"] if r["rule_id"] == "do-not-reopen-carry")["hits"][0]["missing"])
     if what == "ambiguous":
         return any("ambiguous predecessor" in m for m in result["warnings"])
     if what == "restart_warning":
