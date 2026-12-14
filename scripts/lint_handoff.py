@@ -13,7 +13,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-CARRIER_VERSION = "2.11.3"
+CARRIER_VERSION = "2.11.4"
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 SKILL_ROOT_TOKEN = "$SKILL_ROOT"

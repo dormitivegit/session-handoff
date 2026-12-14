@@ -3,6 +3,20 @@
 Versions follow `CARRIER_VERSION`. Earlier versions were developed in a private working copy; this repository
 begins at 2.4.24. Every release here has passed the acceptance run described in `README.md`.
 
+## 2.11.4 — 2026-12-14
+
+- `READOUT_COST` gains `attr_share` / `attr_tok`: the output share of messages that act on the handoff itself
+  (loading this skill, touching the written handoff, lint, readout, cold read, archive, and staging files those
+  commands consume), counted from the segment start to the end of the window. Only action fields are read
+  (`file_path`, `command`, the cold-read prompt), never written content.
+- `tok_share` is unchanged byte for byte. It spans everything between the first and the last handoff action, so task
+  work done in between inflates it; it had been quoted downstream as "the cost of writing a handoff". Quote
+  `attr_share` for that. On a private corpus of 63 recent handoffs, `tok_share` pooled 0.190 and `attr_share` 0.123.
+- `tests/run_tests.py`: one new control of nine messages (interleaved task work, the handoff name quoted inside
+  written content, a staged template, an upper-case cold-read description, archive steps after the segment end);
+  five mutants of the new logic are all caught. The return annotation of `real_file_regression` now matches its
+  three-value return.
+
 ## 2.11.3 — 2026-12-13
 
 Covers 2.7.0 through 2.11.3 (developed in the private working copy; summarised here).

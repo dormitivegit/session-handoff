@@ -7,7 +7,7 @@ description: Use when this session must hand its work to a fresh session, model,
 
 <!--
 CONTRACT_VERSION = 2.3
-CARRIER_VERSION  = 2.11.3
+CARRIER_VERSION  = 2.11.4
 PROGRESS_AXIS_RULE=$SKILL_ROOT/scripts/lint_handoff.py:progress_axis_rule
 METHOD_INCREMENT_LANDING=$SKILL_ROOT/scripts/lint_handoff.py:method_increment_landing_rule
 RETIREMENT_OBSERVER=$SKILL_ROOT/scripts/lint_handoff.py:concretization_rate_rule

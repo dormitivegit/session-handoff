@@ -43,7 +43,7 @@ def hermetic_env(home: Path, extra: "dict | None" = None) -> dict:
     env.update(extra or {})
     return env
 
-CARRIER_VERSION = "2.11.3"
+CARRIER_VERSION = "2.11.4"
 FIXTURES = TESTS_DIR / "fixtures"
 
 EXPECTATIONS: dict[str, dict[str, object]] = {
@@ -330,7 +330,7 @@ def self_check() -> tuple[bool, str]:
     return True, "placeholder, receipt, non-disclosure, and requirement controls passed"
 
 
-def real_file_regression() -> tuple[bool, list[dict[str, object]]]:
+def real_file_regression() -> tuple[bool, list[dict[str, object]], str]:
     corpus, source = resolve_corpus()
     rows: list[dict[str, object]] = []
     ok = True
@@ -1684,6 +1684,26 @@ def _readout_v3_controls(ro, tmp: Path, env: dict, td: str) -> list:
     cpos = ro.cost(ro.Window(recs("Write", {"file_path": h, "content": "x"})), [name])
     if not cpos.startswith("tok_share="):
         bad.append("cost: Write to the handoff did not start the segment: " + cpos)
+    def call(mid, tool, inp, ot):
+        return {"type": "assistant", "timestamp": "2026-11-30T00:00:0%d" % (int(mid[1:]) % 10), "message": {"id": mid,
+                "usage": {"output_tokens": ot}, "content": [{"type": "tool_use", "id": "u" + mid, "name": tool, "input": inp}]}}
+    tpl = "/tmp/x/handoff.tmpl.md"
+    seq = [{"type": "user", "timestamp": "2026-11-30T00:00:00Z", "message": {"content": "开工"}},
+           call("a1", "Bash", {"command": "ls"}, 1000),
+           call("a2", "Skill", {"skill": "session-handoff"}, 5),
+           call("a3", "Write", {"file_path": "/x/retire.py", "content": "x"}, 100),
+           call("a4", "Write", {"file_path": "/x/PLAN.md", "content": name + " 冷读 cold-read"}, 50),
+           call("a5", "Write", {"file_path": tpl, "content": "x"}, 20),
+           call("a6", "Bash", {"command": "python3 render.py %s %s" % (tpl, h)}, 7),
+           call("a7", "Agent", {"description": "Cold-read the handoff", "prompt": "read " + h}, 3),
+           call("a8", "Write", {"file_path": "/tmp/x/arch.json", "content": "{}"}, 11),
+           call("a9", "Bash", {"command": "python3 session-archive.py --oneshot /tmp/x/arch.json"}, 2),
+           call("b1", "Write", {"file_path": "/x/next_task.py", "content": "x"}, 40)]
+    got = dict(x.split("=", 1) for x in ro.cost(ro.Window(seq), [name]).split())
+    if (got.get("seg_tok"), got.get("attr_tok"), got.get("all_tok")) != ("185", "48", "1238"):
+        bad.append("cost attr: want seg_tok=185 attr_tok=48 all_tok=1238, got %s" % got)
+    if list(got)[:4] != ["tok_share", "seg_tok", "all_tok", "seg_tools"]:
+        bad.append("cost attr: legacy fields no longer lead the line: %s" % list(got))
     for tag, text, want_none in (("开场白", "# x\n\n## 开场白\n\n```text\n你接手 X\n```\n", False),
                                  ("Opening", "# x\n\n## 12. Copyable New-Session Opening\n\n### note\n\n~~~\n你接手 X\n~~~\n", False),
                                  ("no-opening", "# x\n\n## 开场白\n\n没有代码块\n\n## 下一节\n\n```text\n别的\n```\n", True)):

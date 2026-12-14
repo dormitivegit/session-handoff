@@ -401,6 +401,34 @@ def _is_handoff_skill(s: str) -> bool:
     return k == "session-handoff" or k.endswith(":session-handoff")
 
 
+HANDOFF_ACT = re.compile(r"python3?[^\n;|]*lint_handoff\.py(?![^\n;|]*--(corpus|differential))|handoff_readout|冷读|(?i:cold[-_ ]read)"
+                         r"|session-archive|RB-04")
+
+
+def _handoff_act(tus, names) -> bool:
+    for n, s in tus:
+        try:
+            i = json.loads(s)
+        except Exception:
+            continue
+        if not isinstance(i, dict):
+            continue
+        if n == "Skill":
+            if _is_handoff_skill(s):
+                return True
+        elif n in ("Write", "Edit", "MultiEdit", "Read", "NotebookEdit"):
+            if Path(str(i.get("file_path") or i.get("notebook_path") or "")).name in names:
+                return True
+        elif n == "Bash":
+            c = str(i.get("command") or "")
+            if any(x in c for x in names) or HANDOFF_ACT.search(c):
+                return True
+        elif n in ("Agent", "Task"):
+            if re.search(r"冷读|(?i:cold[-_ ]read)", str(i.get("prompt") or "") + str(i.get("description") or "")):
+                return True
+    return False
+
+
 def cost(win: Window, names):
     start = end = None
     for i, (_mid, _ot, tus) in enumerate(win.recs):
@@ -419,8 +447,21 @@ def cost(win: Window, names):
         return sum(seen.values())
     seg = win.recs[start:end + 1]
     tt, ht = tok(win.recs), tok(seg)
-    return "tok_share=%.3f seg_tok=%d all_tok=%d seg_tools=%d" % (
-        ht / max(1, tt), ht, tt, sum(len(x[2]) for x in seg))
+    tail = win.recs[start:]
+    cmds = [json.loads(s).get("command") or "" for _m, _o, tus in tail for n, s in tus if n == "Bash" and _handoff_act([(n, s)], names)]
+    def staged(tus):
+        for n, s in tus:
+            if n in ("Write", "Edit", "MultiEdit"):
+                fp = str((json.loads(s) or {}).get("file_path") or "")
+                if fp and any(fp in c for c in cmds):
+                    return True
+        return False
+    act = {}
+    for mid, _ot, tus in tail:
+        act[mid] = act.get(mid, False) or _handoff_act(tus, names) or staged(tus)
+    at = tok([r for r in tail if act[r[0]]])
+    return "tok_share=%.3f seg_tok=%d all_tok=%d seg_tools=%d attr_share=%.3f attr_tok=%d" % (
+        ht / max(1, tt), ht, tt, sum(len(x[2]) for x in seg), at / max(1, tt), at)
 
 
 def handoff_body(text: str) -> str:
