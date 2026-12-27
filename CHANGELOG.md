@@ -1,7 +1,33 @@
 # Changelog
 
 Versions follow `CARRIER_VERSION`. Earlier versions were developed in a private working copy; this repository
-begins at 2.4.24. Every release here has passed the acceptance run described in `README.md`.
+begins at 2.4.24. Every release here has passed the acceptance run of its time; `README.md` describes the current one.
+
+## 3.0.15 — 2026-12-27
+
+Covers 3.0.0 through 3.0.15; none of these was published before. A new design, not an update: a page from version 2 can
+still be drafted from, see README.
+
+- **Why.** Version 2 copied settled routes, open work, methods and the user's requirements from page to page and compared
+  each page with the one before. Pages and rules kept growing, and a new session had to open many old pages to see a list
+  whole. What accumulates now lives in one place and is shown, not copied.
+- **The next session's first command**, `scripts/receive.py`: what the user said that the page does not have, then what
+  no longer holds.
+- **One state file per line of work**, `scripts/state.py`: rows can carry a source whose words are compared, and a check
+  that is run. **One error ledger**, `scripts/lessons.py`: a mistake that comes back stays owed until something stronger
+  guards against it.
+- **`scripts/draft.py`** fills in what a program can know. It finds the record of the running Claude Code session by
+  itself, so that every time the user spoke is on the page. `scripts/record.py` looks into such a record.
+- **A short first page.** The two helpers come into play from the second page on.
+- **The lint is new:** few findings, each for a harm that happened. It runs `DONE_WHEN`, which has to fail before the work
+  is done, compares quotes with the session record, and refuses rows that were deleted or edited in place.
+- **What the user says** is kept as a rule concrete enough to verify. Exact words stay for authorizations, money, red
+  lines and refusals.
+- **An example page**, made by the tools on an invented project and made again for every release.
+- **Shorter.** `SKILL.md` went from about 21 KB to about 9 KB; how to call the scripts is in their `--help`.
+- **Removed:** `references/`, the fill-in outline, the readout and its detectors, the version ledger and its checker, the
+  receiver receipt, the old fixtures.
+- **Not shown:** whether the next session works better with this version.
 
 ## 2.12.0 — 2026-12-14
 
