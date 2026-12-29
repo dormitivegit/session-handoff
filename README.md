@@ -32,8 +32,10 @@ git clone https://github.com/dormitivegit/session-handoff ~/.claude/skills/sessi
 Claude Code picks it up at once, also in a session that is already open. If `/session-handoff` is not there, type
 `/reload-skills`. To update, run `git pull` in that folder; to remove it, delete the folder.
 
-It needs git, bash and Python 3.9 or newer, nothing else. The tools run commands that stand in your handoff files:
-[SECURITY.md](SECURITY.md) says which.
+It runs on macOS and Linux and needs git, bash and Python 3.9 or newer, nothing else. **It does not start on Windows
+yet**: `scripts/state.py` uses file locks and process groups that Windows does not have
+([#1](https://github.com/dormitivegit/session-handoff/issues/1)). The tools run commands that stand in your handoff
+files: [SECURITY.md](SECURITY.md) says which.
 
 ## Your first page
 
@@ -101,7 +103,8 @@ behind it are read once: `draft.py --predecessor OLD.md --state LINE_STATE_x.tsv
 ## What is known, and what is not
 
 - **There is no controlled comparison: nobody has shown that the next session works better with this than without.**
-- One author has used it, with Claude Code.
+- Its author uses it, with Claude Code. One other user has reported on it: two weeks with version 2, on Windows, in
+  another tool ([#1](https://github.com/dormitivegit/session-handoff/issues/1)).
 - In December 2026 the code of 56 repositories, handoff and memory tools among them, was searched, not run. None was
   found that shows what the user said that the handoff does not have. The nearest, memhole, lists the last prompts of the
   previous session. Checking again is not new: Agentcheckpoint, for one, reruns recorded test commands. None was found
