@@ -5,10 +5,10 @@ something is true, it is run or looked up; where it cannot, the page has to name
   lint_handoff.py PAGE [--json]        exit 0 clean · 1 findings
 
 ERROR  a credential · a slot nobody filled · a field missing that the receiver cannot do without · a row of the state file that was deleted
-       or edited in place, or does not say what its source says · words of the user that the record does not have
-WARN   DONE_WHEN is not a command that fails now · a named file is not there · the page shows an older state · a time the user spoke that leads to no row, file or ledger entry · a relapse that did
+       or edited in place, or does not say what its source says
+WARN   DONE_WHEN is not a command that fails now · a named file is not there · the page shows an older state · nothing named that holds what the user decided, or the user spoke after the draft · a relapse that did
        not climb · nobody else ran the work or read the page · another predecessor than the one named · the opening names another file
-It cannot judge whether what is written is any good. The two helpers in SKILL.md do that, and then the next window.
+It cannot judge whether what is written is any good. The reader in SKILL.md does that, and then the next window.
 Other callers use lint(path) -> {"errors": [...], "warnings": [...]}, which runs nothing the page names. Receipts and other Markdown get only the first two errors."""
 import argparse
 import contextlib
@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lessons
 import state
 
-CARRIER_VERSION = "3.0.15"
+CARRIER_VERSION = "3.0.19"
 SECRETS = [re.compile(x) for x in (
     r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----", r"\bAKIA[0-9A-Z]{16}\b", r"\bgh[pousr]_[A-Za-z0-9]{20,}\b", r"\bsk-[A-Za-z0-9_-]{20,}\b",
     r"(?i)\b(?:access[_-]?token|auth[_-]?token|api[_-]?key|secret[_-]?key|client[_-]?secret)\s*[:=]\s*[\"']?[A-Za-z0-9_./+\-=]{8,}",
@@ -47,7 +47,6 @@ def outside(value, legal):
     return not said or said[0] not in legal or len(set(said) & set(legal)) > 1
 
 
-SPOKE = re.compile(r"→\s*(decision|missing|nothing)\b\s*:?\s*(.*)$")
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -118,12 +117,12 @@ def lint(path, run=False):
         lacking = [f"{k} is missing: the receiver cannot start safely without it" for k in KERNEL + (PAGE_ONLY if now else ()) if not f.get(k)]
         (errors if now else warnings).extend(lacking)
         warnings += [f"{k}={f[k][:30]} is not one of {' / '.join(v)}" for k, v in CLOSED_SETS.items() if f.get(k) and not f[k].startswith("<") and outside(f[k], v)]
-        rows_at, record = place(f, "LINE_STATE"), place(f, "SESSION_RECORD")
+        rows_at = place(f, "LINE_STATE")
         with contextlib.suppress(OSError, ValueError):
-            errors += [f"{a}: {b}" for a, b in changed(text, matched(text, record)[1] if now and os.path.isfile(record) else [], rows_at)]
+            errors += [f"{a}: {b}" for a, b in lost(text, rows_at)]
         with contextlib.suppress(OSError, ValueError):
             errors += ["state file: " + p for p in state.problems(state.load(rows_at), rows_at)] if now else []
-        warnings += page_problems(path, text, f, run) if now else ["no LINE_STATE: this page was copied by hand. draft.py builds it from the line's state file and imports the old trail once"]
+        warnings += page_problems(path, text, f, run) if now else ["no LINE_STATE: this page was copied by hand. draft.py builds it from the line's state file"]
     return {"errors": errors, "warnings": warnings}
 
 
@@ -133,21 +132,17 @@ def page_problems(path, text, f, run):
     where = {k: place(f, k) for k in WHOLE}
     where["LESSON_LEDGER"], window = ledger_of(get("LESSON_LEDGER"))
     out += [f"{k} names {where[k] or get(k)}, which is not there" for k in WHOLE if get(k) not in ("", "NONE") and not os.path.isfile(where[k])]
-    here = state.home(where["LINE_STATE"]) if os.path.isfile(where["LINE_STATE"]) else "."
     if get("READ_FIRST") and paths(get("READ_FIRST")) and len(PATH.sub("", get("READ_FIRST")).strip(" ;·,，；。")) < 8 * len(paths(get("READ_FIRST"))):
         out.append("READ_FIRST says where but not what to take from it: a bare path goes unread")
     if get("DONE_WHEN"):
-        cmd = re.search(r"`([^`\n]+)`", get("DONE_WHEN"))
-        if not cmd and not re.match(r"USER\s*:\s*\S.{7,}", get("DONE_WHEN"), re.S):
+        if "`" not in get("DONE_WHEN") and not re.match(r"USER\s*:\s*\S.{7,}", get("DONE_WHEN"), re.S):
             out.append("DONE_WHEN is neither a `command` nor USER: what the user will see")
-        elif cmd and run:
-            (_, code, last), = state.run_checks([("", cmd[1])], here)
-            if state.TRIVIAL.fullmatch(cmd[1]) or not code or code in (126, 127):
-                out.append("DONE_WHEN has to be a command that fails now and passes when the work is done; this one " + ("says nothing about the work" if state.TRIVIAL.fullmatch(cmd[1]) else "passes already" if not code else f"does not run: {last}"))
+        elif run and (why := crossed(f)):
+            out.append("DONE_WHEN has to be a command that fails now and passes when the work is done; this one " + why)
     if get("VERIFIED") and not re.match(r"NOT_APPLICABLE\s*:\s*\S.{19,}", get("VERIFIED"), re.S):
         report = next((p for p, _ in paths(get("VERIFIED")) if on_disk(p)), None)
         if not report or os.path.abspath(report) == os.path.abspath(path) or not re.search(r"planted \d+\W+found \d+\W+findings \d+", get("VERIFIED")):
-            out.append("VERIFIED needs the reviewer's own report and `planted n · found n · findings n`, or NOT_APPLICABLE: why there was nothing to run")
+            out.append("VERIFIED needs the report of whoever ran the work without having made it and `planted n · found n · findings n`, or NOT_APPLICABLE: why a mistake in it costs little")
     left = re.search(r"CRITICAL_AFTER\s+(\d+)", get("COLD_READ"))
     if get("COLD_READ") and not left and not re.search(r"(?i)refused|denied|拒绝", get("COLD_READ")):
         out.append("COLD_READ has no CRITICAL_AFTER n: send the page to a reader without context now (assets/cold-read-probe.md); only a refused spawn, quoted, excuses it")
@@ -174,7 +169,7 @@ def page_problems(path, text, f, run):
             out += ["ledger: " + b for b in lessons.check(ledger, window)]
         except (OSError, ValueError) as exc:
             out.append(f"LESSON_LEDGER cannot be used: {exc}")
-    out += spoken(path, text, where["SESSION_RECORD"], {r["id"] for r in rows}, taught)
+    out += spoken(path, text, f, {r["id"] for r in rows}, taught)
     if get("PREDECESSOR_HANDOFF_ID") not in ("", "NONE") and os.path.isfile(where["PREDECESSOR_HANDOFF_ID"]) and get("PREDECESSOR_SHA256") != hashlib.sha256(Path(where["PREDECESSOR_HANDOFF_ID"]).read_bytes()).hexdigest():
         out.append("PREDECESSOR_SHA256 is not that of the named predecessor: it changed, or another one was read")
     if get("CHECK") and not ("receive.py" in get("CHECK") and path.name in get("CHECK")):
@@ -202,47 +197,61 @@ def place(f, key):
     return os.path.expanduser(f.get(key, "").strip("`"))
 
 
-def matched(text, record):
+def crossed(f):
+    line, here = f.get("DONE_WHEN", ""), place(f, "LINE_STATE")
+    cmd = None if "<FILL: " in line else re.search(r"`([^`\n]+)`", line)
+    if not cmd:
+        return ""
+    if state.TRIVIAL.fullmatch(cmd[1]):
+        return "says nothing about the work"
+    (_, code, last), = state.run_checks([("", cmd[1])], state.home(here) if os.path.isfile(here) else ".")
+    return "passes already" if not code else f"does not run: {last}" if code in (126, 127) else ""
+
+
+def later(text, record):
     import record as records
-    left, late = bullets(text), []
-    for (at, short), (_, whole) in zip(records.read_session(record)[0], records.read_session(record, whole=True)[0]):
-        line = next((l for l in left if l.startswith(f"- {at} 「{records.quote(short)}」")), None)
-        left.remove(line) if line else late.append((at, whole))
-    return late, left
+    f = fields(text)
+    m = re.match(r"(NONE)|(\d{4}-\d\d-\d\dT[\d:]+), (\d+) time", f.get("SAID_UNTIL", ""))
+    if m:
+        until, heard = m[2] or "", int(m[3] or 0)
+    else:
+        old = re.findall(r"(?m)^- (\d{4}-\d\d-\d\dT[\d:]+) 「", text)
+        if "SAID_UNTIL" in f or not old:
+            raise ValueError("the page does not say up to when the user had been heard (SAID_UNTIL)")
+        until, heard = max(old), float("inf")
+    return [(at, t) for n, (at, t) in enumerate(records.read_session(record, whole=True)[0]) if at > until or n >= heard]
 
 
-def changed(text, odd, state_path):
-    out, block = [(l[2:60], "the record does not have these words at this time: draft again, never edit what the user said") for l in odd], re.search(r"<!-- STATE:BEGIN.*?STATE:END -->", text, re.S)
-    if block and os.path.isfile(state_path):
-        have = {r["id"] for r in state.load(state_path)}
-        out += [(i, "the page shows this row and the state file has lost it") for i in re.findall(r"^- ([A-Z]\d+) ", block[0], re.M) if i not in have]
-    return out
+def lost(text, state_path):
+    block = re.search(r"<!-- STATE:BEGIN.*?STATE:END -->", text, re.S)
+    if not block or not os.path.isfile(state_path):
+        return []
+    have = {r["id"] for r in state.load(state_path)}
+    return [(i, "the page shows this row and the state file has lost it") for i in re.findall(r"^- ([A-Z]\d+) ", block[0], re.M) if i not in have]
 
 
-def bullets(text):
-    part = re.search(r"^## Why the user had to speak[ \t]*\n(.*?)(?=^## )", text, re.S | re.M)
-    return [l for l in (part[1] if part else "").splitlines() if l.startswith("- ")]
-
-
-def spoken(path, text, record, ids, taught):
-    out, answers = [], bullets(text)
-    for l in answers:
-        m = SPOKE.search(l)
-        what = m[2].strip() if m else ""
-        if not m:
-            out.append(f"no answer to 「{l[2:50]}…」: write decision, missing or nothing")
-        elif m[1] == "decision" and not any(t in ids for t in re.findall(r"\b[A-Z]\d+\b", what)) and not any(on_disk(p) for p, _ in paths(what)):
-            out.append(f"decision that no row or file holds: {what[:60] or l[2:50]}")
-        elif m[1] == "missing" and not any(c in what.casefold() for c in taught):
-            out.append(f"missing, but this window's ledger has no such row: {what[:60] or l[2:50]}")
-        elif m[1] == "nothing" and len(state.norm(what)) < 3:
-            out.append(f"nothing, but not why: {l[2:50]}")
+def spoken(path, text, f, ids, taught):
+    out, held, record = [], f.get("FROM_THE_USER", ""), place(f, "SESSION_RECORD")
+    if not held and "SAID_UNTIL" in f:
+        out.append("FROM_THE_USER is missing: which rows hold what the user decided, corrected or forbade in this window")
+    none = re.match(r"(?i)none\s*[:：](.*)", held, re.S)
+    if none and len(state.norm(none[1])) < 3:
+        out.append("FROM_THE_USER says none, but not why")
+    elif held and not none:
+        gone = [t for t in re.findall(r"\b[A-Z]\d+\b", held) if t not in ids]
+        if gone:
+            out.append(f"FROM_THE_USER names {', '.join(gone)}, which the state file does not have")
+        elif not re.search(r"\b[A-Z]\d+\b", held) and not any(c in held.casefold() for c in taught) and not any(on_disk(p) for p, _ in paths(held)):
+            out.append("FROM_THE_USER names no row, class of this window or file that holds what the user decided, corrected or forbade; or write none: and why")
     if os.path.isfile(record):
         import record as records
-        said, _, _, helpers = records.read_session(record)
-        if len(said) > len(answers):
-            out.append(f"the user spoke {len(said)} time(s), the page answers {len(answers)}: draft again or add the missing ones")
-        if not any(path.name in h for h in helpers) and not re.search(r"(?i)refused|denied|拒绝", fields(text).get("COLD_READ", "")):
+        try:
+            after = later(text, record)
+        except (OSError, ValueError) as exc:
+            out, after = [*out, str(exc)], []
+        if after:
+            out.append(f"the user spoke {len(after)} more time(s) since the draft, first at {after[0][0]}: put what they decide where it belongs, or draft again; the next window hears them in any case")
+        if not any(path.name in h for h in records.read_session(record)[3]) and not re.search(r"(?i)refused|denied|拒绝", f.get("COLD_READ", "")):
             out.append("the record shows no helper that was given this page: the cold read has not happened")
     return out
 
@@ -251,7 +260,6 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("page", type=Path)
     ap.add_argument("--json", action="store_true")
-    ap.add_argument("--brief", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
     if not a.page.is_file():
         print("ERROR no such file:", a.page)

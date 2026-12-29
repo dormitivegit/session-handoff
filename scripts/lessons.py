@@ -6,16 +6,18 @@ Ledger = UTF-8 TSV, one row per occurrence, header:
   class     stable short name of the kind of error          window    session or window id, rows in time order
   found_by  self | check | reviewer | user (| climb)        what      the actual wrong action, from evidence
   when_do   the moment it applies -> what to do instead     surfaces  every place or form it can occur, separated by ;
-  rung      text < list < tool < auto < default             landed    absolute path that carries the fix now
+  rung      text < list < tool < auto < default: text is a debt, the best takes the wrong step away
+                                                            landed    absolute path that carries the fix now
   check     from tool upward: one shell command, exit 0 = the protection still stands, run in the ledger's directory. state.py check --ledger
             runs every one ever built: once a day, not at every opening. A later row takes none away
   proof     the same protection pointed at the original mistake: one command that must fail now, or nobody has seen the check work
 
-  lessons.py add   LEDGER --class C --window W --found-by F --what .. --when-do .. --surfaces .. --rung text
-                                           the error itself, at once. A relapse is always taken down, and stays owed until it climbs
+  lessons.py add   LEDGER --class C --window W --found-by F --what .. --when-do .. --surfaces .. --rung text [--proof "OWED: why"]
+                                           the error itself, at once. A relapse is always taken down, and stays owed until it climbs or
+                                           says, best in the same line, why nothing can guard against it or why a repeat costs little
   lessons.py climb LEDGER --class C --window W --rung R --landed P --check CMD --proof CMD [--surfaces ..]
                                            what guards against it now. From tool upward both commands are run: one has to pass, the other
-                                           to fail. If nothing can guard against it: --proof "OWED: why"
+                                           to fail. Never below the highest step the class has reached and still stands on
   lessons.py retire LEDGER --class C --because REASON --window W      it leaves the ranking and the checks; a return has to climb
   lessons.py retire LEDGER --class C --check CMD --because REASON --window W      only this check, which no longer holds; the class stays
   lessons.py rank  LEDGER [-k 8]           classes most likely to recur, each with the advice from the most windows, for the next opening
@@ -57,6 +59,11 @@ def live(rows):
     return [r for r in rows if last[r["class"]] != RETIRED]
 
 
+def height(same):
+    since = max((n for n, r in enumerate(same) if r["rung"] == RETIRED), default=-1) + 1
+    return max((RUNGS.index(r["rung"]) for r in same[since:] if r["rung"] in RUNGS and (RUNGS.index(r["rung"]) < RUNGS.index("tool") or r["check"])), default=0)
+
+
 def usual(seen):
     last = {r["when_do"]: n for n, r in enumerate(seen) if r["rung"] != RETIRED}
     return max(last, key=lambda w: (len({r["window"] for r in seen if r["when_do"] == w}), last[w]))
@@ -71,7 +78,7 @@ def rank(rows, k=8, half_life=HALF_LIFE):
         if r["found_by"] != CLIMB:
             score[r["class"]] += 0.5 ** ((len(order) - 1 - order.index(r["window"])) / half_life)
             seen[r["class"]].append(r)
-    return [(c, {**now[c], "when_do": usual(seen[c])}, seen[c]) for c, _ in score.most_common(k)]
+    return [(c, {**now[c], "when_do": usual(seen[c]), "rung": RUNGS[height([r for r in rows if r["class"] == c])]}, seen[c]) for c, _ in score.most_common(k)]
 
 
 def owed(rows, r):
@@ -86,7 +93,7 @@ def owed(rows, r):
         if guarded and (level > top or level == top and level and places(p) - covered) or re.match(r"OWED: \S.{19,}", p["proof"]):
             return ""
     times = sum(p["found_by"] != CLIMB for p in same[:k + 1])
-    return f"{r['class']}: came back (time {times}) and nothing stronger than {RUNGS[top]} guards against it: climb, or say why not with --proof 'OWED: …'"
+    return f"{r['class']}: came back (time {times}) and nothing stronger than {RUNGS[top]} guards against it. What let it through, and can that be taken away? Then climb; a check only where a repeat cannot be undone; else say why not with --proof 'OWED: …'"
 
 
 def check(rows, window):
@@ -156,14 +163,15 @@ def add(path, row, climb=False):
     with state.locked(path):
         rows = load(path) if os.path.exists(path) else []
         if climb:
-            last = next((r for r in reversed(live(rows)) if r["class"] == row["class"]), None)
-            if not last:
+            same = [r for r in live(rows) if r["class"] == row["class"]]
+            if not same:
                 return [f"no class {row['class']} in force: record the error first"], ""
+            last, top = same[-1], height(same)
             row = {**row, "found_by": CLIMB, **{c: row[c] or last[c] for c in ("what", "when_do", "surfaces", "rung")}}
             row["landed"] = row["landed"] or (last["landed"] if row["rung"] == last["rung"] else "")
-            up = RUNGS.index(row["rung"]) - RUNGS.index(last["rung"]) if row["rung"] in RUNGS else -1
+            up = RUNGS.index(row["rung"]) - top if row["rung"] in RUNGS else -1
             if (up < 0 or not up and not (row["rung"] != "text" and places(row) - places(last))) and not re.match(r"OWED: \S.{19,}", row["proof"]):
-                bad.append(f"that is no climb from {last['rung']}: a higher rung, from list upward a new place, or --proof 'OWED: why nothing can guard against it'")
+                bad.append(f"that is no climb, this class stands on {RUNGS[top]}: a higher rung, from list upward a new place, or --proof 'OWED: why nothing can guard against it'")
         debt = "" if climb else owed([*rows, row], row)
         bad += [b for b in check([*rows, row], row["window"]) if b != debt and b not in check(rows, row["window"])]
         if not bad:

@@ -3,6 +3,34 @@
 Versions follow `CARRIER_VERSION`. Earlier versions were developed in a private working copy; this repository
 begins at 2.4.24. Every release here has passed the acceptance run of its time; `README.md` describes the current one.
 
+## 3.0.19 — 2026-12-29
+
+Covers 3.0.16 through 3.0.19; none of these was published before. State files, ledgers and pages of 3.0.15 are read as
+they are. To come from version 2, see README.
+
+- **Why.** Pages grew with every session (also reported in #1), closing a session took too long, and an outside review
+  found faults that the tests had missed. The page is now written for the model that takes over, not as a report.
+- **Shorter pages.** An older row is shown with its first sentence, without the quotation it begins with; limits and
+  settled routes stay whole. The command of a check is run, not copied. Five real pages, rendered again at 3.0.17, came
+  out 18 to 28 per cent shorter.
+- **No answer for every time the user spoke.** The draft prints those words once, and one slot, `FROM_THE_USER`, names the
+  rows that hold what was decided, corrected or forbidden. There were 18 answers a page in the middle, and up to 72. In a
+  rehearsal on an invented project, two sessions wrote the old way and three the new way; all five carried over
+  the eight things that mattered. That shows no loss; it does not prove that there is none.
+- **`receive.py`** goes by the time and number of the user's last words (`SAID_UNTIL`), so a page can be moved. It shows
+  what went wrong in the session before, and says when the finish line is crossed already.
+- **One reader at the end, not two helpers.** In 10 sessions with both, closing took 37 minutes in the middle; in 74 with
+  the reader alone, 6. The sessions that followed were corrected about equally often. The helper who runs the work comes
+  in when a costly result is made, not at the end.
+- **Unfinished work may be put right in place.** Honest progress on an open row used to be reported as tampering: 10 of 13
+  alarms on the largest real state file were false. The check of a row, and every other kind of row, may still not be
+  edited by hand.
+- **`lessons.py`** no longer lets a mistake climb down to a weaker guard, and shows the highest step that still stands. The
+  reason why nothing can guard against it goes into the same line as the mistake.
+- **`SKILL.md`** is a third shorter and carries the commands themselves, so that they need not be looked up.
+- **Removed:** the import of version 2 pages (3.0.15 still does it).
+- **Not shown:** whether the next session works better with this version.
+
 ## 3.0.15 — 2026-12-27
 
 Covers 3.0.0 through 3.0.15; none of these was published before. A new design, not an update: a page from version 2 can

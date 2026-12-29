@@ -5,25 +5,29 @@
   state.py amend STATE ID TEXT --because REASON --window W [--source FILE] [--check CMD]     closes the old row, adds the new one
   state.py close STATE ID --because REASON --window W [--source FILE]     what was decided, or fails its check: only with 「words」 and their
                                        file. Unfinished work without a check: with the file that shows it is done
+                                       W is the first eight characters of the name of the session record
   state.py show  STATE [ID|KIND]       the open rows, or one row whole, or every open row of a kind
   state.py sync  STATE PAGE            refresh the block between STATE:BEGIN and STATE:END in a handoff
   state.py check STATE [--ledger L]    compare every row with its source and run every check. Last line: ALL GREEN, NOTHING RAN (words agree,
                                        no check ran), NOTHING CHECKED, or RED
 
 STATE is a UTF-8 TSV with the columns: id kind text source check since closed
-  want      what the user is after and what we do because of it. Only the user closes it
+  want      what the user is after and what we do because of it. Only the user's words close it, or, once the rule stands in a file of rules that
+            every window here loads by itself, its 「words」 there and that file
   limit     what may be done, what needs the user, what is off limits, what would reopen a settled route
   fact      what holds now and the next window will rely on
   open      unfinished work: what is missing, what would finish it
   settled   a route not to reopen
   method    a way of working that proved itself
-  source    the file that decides. want, limit and settled need one: their words must be found in it, so a row cannot quietly come to
-            say something else. With 「quotes」 each quote is looked up, otherwise the text before " — "; after that comes your own note
+  source    the file that decides. want, limit and settled need one: their words must be found in it, today and at every later check, so a
+            row cannot quietly come to say something else. With 「quotes」 each quote is looked up, otherwise the text before " — "; after
+            that comes your own note. An open row is compared once, when it is written: unfinished work moves on, and so do its files
   check     one shell command, run in the directory of STATE. Exit 0 = the row still holds; for an open row it is the other way round:
-            it fails now and passes once the work is done, and then the row says READY by itself. Quick, and seen to fail once. It is
+            it fails now and passes once the work is done, and then the row says READY by itself. No login, no service,
+            the same answer twice, seconds, and seen to fail once. It is
             trusted code: obvious writers are refused, but nothing here can prove that a command changes nothing
-A row is closed or amended and stays in the file. One that was deleted, or edited in place since the last commit, is reported, however many
-commits ago; so is a quote whose source says those words only to refuse them."""
+A row is closed or amended and stays in the file. Reported, however many commits ago: a row that was deleted or edited in place, a quote whose
+source says those words only to refuse them. Only the words of an open row may be put right in place; its check may not (amend tries the new one first)."""
 import argparse
 import contextlib
 import csv
@@ -39,7 +43,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 COLS = ["id", "kind", "text", "source", "check", "since", "closed"]
-KINDS = {"want": "What the user is after", "limit": "Limits", "fact": "What holds now", "open": "Unfinished", "settled": "Settled, do not reopen", "method": "How we work"}
+KINDS = {"want": "What the work has to reach, and the rule that follows", "limit": "Limits", "fact": "What holds now", "open": "Unfinished", "settled": "Settled, do not reopen", "method": "How we work"}
 SOURCED = ("want", "limit", "settled")
 BEGIN, END = re.compile(r"<!-- STATE:BEGIN sha256=([0-9a-f]{12}|new) -->"), "<!-- STATE:END -->"
 CHANGES = re.compile(r"(?:^|[;&|(`]|\$\(|\b(?:xargs|env|time|nohup|exec|then|do)\s)\s*(?:/\S*/)?(?:sudo|rm|mv|cp|dd|ln|tee|touch|mkdir|rmdir|truncate|install|chmod|chown|kill|pkill|curl|wget|ssh|scp|rsync)\s"
@@ -48,7 +52,8 @@ CHANGES = re.compile(r"(?:^|[;&|(`]|\$\(|\b(?:xargs|env|time|nohup|exec|then|do)
 WRITER = re.compile(r"open\([^)]*,\s*(?:mode=)?\\?['\"][wax]|\.(?:write_text|write_bytes|unlink|rmdir|touch|mkdir)\(|os\.(?:remove|unlink|rename|replace|makedirs|mkdir|system)\(|shutil\.|subprocess|-e\s+.*unlink")
 TRIVIAL = re.compile(r"\s*(?:true|false|:|exit(?:\s+\d+)?|echo\b[^|;&]*|printf\b[^|;&]*|(?:test|\[)\s+(?:-n\s+)?['\"]?\w*['\"]?\s*\]?|(?:test|\[)\s+(\S+)\s*(?:=|==|-eq)\s*\1\s*\]?)\s*")
 SHELL = re.compile(r"\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*c\b|\beval\b")
-LIMIT, LONG = 60, 300
+LIMIT, LONG, NAME, WHOLE = 60, 300, 60, ("limit", "settled")
+SENTENCE = re.compile(r"[。；！？]|[.;!?](?=\s|$)")
 NO = re.compile(r"[不没沒無无禁勿未非别莫否]|停止|取消|拒绝|暂停|反对|n['’]t\b|\b(?:not?|never|cannot|without|neither|nor|stop|refuse\w*|forb[ia]\w*|prohibit\w*)\b", re.I)
 YES = re.compile(r"特别|分别|级别|类别|区别|个别|非常|未来|无论|差不多|[是能可会]否|不[仅但只过断同妨难少久]|not only", re.I)
 LEAVE = re.compile(r"无需|不必|不用|不再(?:讨论|问|犹豫)")
@@ -129,9 +134,13 @@ def turned_round(quote, before, source, strict):
     return bool(said) and all(said) and not refuses(before, strict, row=True)
 
 
+def missing(source):
+    return "" if os.path.isfile(os.path.expanduser(source)) else f"its source is not there: {source}"
+
+
 def unsourced(text, source, kind=""):
-    if not os.path.isfile(os.path.expanduser(source)):
-        return f"its source is not there: {source}"
+    if missing(source):
+        return missing(source)
     said = [(m[1], text[:m.start()]) for m in re.finditer(r"「([^」]+)」", text) if norm(m[1])] or [(text.split(" — ")[0], "")]
     lost = [q for q, _ in said if norm(q) not in read(source)[1]]
     if lost:
@@ -174,8 +183,11 @@ def rewritten(path, rows):
         new = now.get(rid)
         if not new:
             out.append(f"{rid} was deleted, a commit still has it: put it back and close it with a reason")
-        elif any(new[c] != old[c] for c in ("kind", "text", "source", "check")) or rid in shut and not new["closed"]:
-            out.append(f"{rid} was edited in place, its first commit says it otherwise: put it back and use amend")
+            continue
+        fixed = ("kind", "check") if old["kind"] == "open" else ("kind", "check", "text", "source")
+        lost = [c for c in fixed if new[c] != old[c]] + ["closed"] * (rid in shut and not new["closed"])
+        if lost:
+            out.append(f"{rid} was edited in place ({', '.join(lost)}), a commit says it otherwise: put that back and use amend")
     return out
 
 
@@ -195,7 +207,7 @@ def problems(rows, path=""):
             out.append(f"{r['id']}: its text would end the block on the page")
         elif not r["closed"] and r["kind"] in SOURCED and not r["source"]:
             out.append(f"{r['id']} names no source: write the decision where it belongs, then point to it")
-        elif not r["closed"] and r["source"] and (why := unsourced(r["text"], r["source"], r["kind"])):
+        elif not r["closed"] and r["source"] and (why := unsourced(r["text"], r["source"], r["kind"]) if r["kind"] != "open" or not path else missing(r["source"])):
             out.append(f"{r['id']} {why}")
         elif r["closed"] and r["kind"] in SOURCED and (why := ended(r, {x["id"] for x in rows})):
             out.append(f"{r['id']} was closed by hand: {why}")
@@ -234,8 +246,19 @@ def close(rows, rid, because, window, source="", now="", cwd="."):
 
 def mark(r):
     if r["kind"] == "open":
-        return f" (done when `{r['check']}` passes)" if r["check"] else ""
+        return " (its check says when it is done)" if r["check"] else ""
     return "" if r["kind"] != "fact" else " (has a check)" if r["check"] else " (not verified)"
+
+
+def told(r):
+    m = None if r["kind"] in WHOLE else re.match(r"(?:「[^」]*」(?:（[^）]*）)?\s*)+(?:—+|[:：])\s*(\S.*)", r["text"], re.S)
+    return m[1] if m else r["text"]
+
+
+def begins(r):
+    text = told(r)
+    end = min(next((m.end() for m in SENTENCE.finditer(text) if m.end() >= NAME // 3), len(text)), 3 * NAME)
+    return text if len(text) <= NAME or r["kind"] in WHOLE or end == len(text) else text[:end].rstrip() + " …"
 
 
 def show(rows, window=""):
@@ -244,13 +267,13 @@ def show(rows, window=""):
         live = [r for r in rows if r["kind"] == kind and not r["closed"]]
         if live:
             out += ["", f"**{title}**", ""]
-        if kind == "method" and window:
-            old = [r for r in live if r["since"] != window]
-            live = [r for r in live if r["since"] == window]
-            out += ["- older, each whole with the same command: " + " · ".join(f"{r['id']} {re.split(' — |——| ⇒ |[。；;]', r['text'])[0].strip()[:40]}" for r in old)] if old else []
         for r in live:
-            cut = kind in ("open", "method") and len(r["text"]) > LONG
-            out.append(f"- {r['id']} " + (r["text"][:LONG] + f" … (whole: show {r['id']})" if cut else r["text"]) + mark(r))
+            text = told(r)
+            if window and r["since"] != window:
+                text = begins(r)
+            elif kind in ("open", "method") and len(text) > LONG:
+                text = text[:LONG] + f" … (whole: show {r['id']})"
+            out.append(f"- {r['id']} " + text + mark(r))
     gone = [r for r in rows if window and re.match(re.escape(window) + r": (?!now [A-Z]\d+: )", r["closed"])]
     if gone:
         out += ["", "**Closed in this window**", "", *(f"- {r['id']} {r['text'][:40]} — {r['closed'][len(window) + 2:]}" for r in gone)]
@@ -310,7 +333,7 @@ def checked(path, rows, ledger=None, window=""):
             ready.append(n)
         elif c in (126, 127) or c and r["kind"] != "open":
             red.append((n, f"exit {c}: {last}"))
-    ran, agree = len(held), sum(bool(r["source"]) and not r["closed"] for r in rows)
+    ran, agree = len(held), sum(bool(r["source"]) and r["kind"] != "open" and not r["closed"] for r in rows)
     if ledger:
         import lessons
         jobs = [(f"lesson {c}", cmd) for c, cmd in lessons.checks(lessons.load(ledger))]
@@ -377,6 +400,8 @@ def main():
                     close(rows, a.id, a.because, a.window, a.source, new["id"], home(a.state))
                     print(f"{a.id} is now {new['id']}")
                 save(a.state, rows)
+            if a.mode != "close" and begins(rows[-1]) != told(rows[-1]):
+                print("later windows read:", begins(rows[-1]))
             return 0
         rows = load(a.state)
         if a.mode == "show":

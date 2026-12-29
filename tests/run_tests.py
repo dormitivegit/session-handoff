@@ -22,7 +22,7 @@ import state
 for key in ("GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY"):
     os.environ.pop(key, None)
 ENV = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-FAILED = []
+FAILED, PRINTED = [], {}
 
 
 def ok(name, cond, note=""):
@@ -60,9 +60,8 @@ def fill(page, sot):
     report.write_text("I ran it. One planted fault found, two real ones.\n", encoding="utf-8")
     say = {"RECEIVER_MODE": "EXECUTE_FIRST_ACTION", "NEXT_GATE_AUTHORIZATION": "USER_DECISION_REQUIRED", "COLD_READ": "READER fresh helper · CRITICAL_BEFORE 1 · CRITICAL_AFTER 0 · REMAINING none",
            "CURRENT_AUTHORITATIVE_STATE_OR_SOT": str(sot), "READ_FIRST": f"{sot}: which decision holds and why", "CLEARED_FIRST_ACTION": f"write {todo} (new) from the decision",
-           "DONE_WHEN": f"`test -s {todo}`", "VERIFIED": f"{report} · planted 1 · found 1 · findings 2"}
+           "DONE_WHEN": f"`test -s {todo}`", "FROM_THE_USER": "S1", "VERIFIED": f"{report} · planted 1 · found 1 · findings 2"}
     text = re.sub(r"^([A-Z_0-9]+)=<FILL: .*>$", lambda m: f"{m[1]}={say.get(m[1], 'said plainly by the writer')}", text, flags=re.M)
-    text = text.replace("→ <FILL: decision, missing or nothing>", "→ decision S1")
     text = re.sub(r"(## Why\n\n)<FILL: .*?>", r"\1The old gateway lost one message in nine and nobody saw it, so the new one counts what it drops.", text)
     page.write_text(re.sub(r"<FILL: .*?>", "none", text), encoding="utf-8")
     return page
@@ -73,6 +72,7 @@ def window(td, n, pred, events, line="line"):
     rec = record(td / f"{n:08d}-rec.jsonl", *events, ("h", f"Read {page} and tell me what is missing"))
     r = run("draft.py", *(["--predecessor", pred] if pred else ["--first", "--state", st, "--ledger", led]), "--out", page, "--session", rec)
     ok(f"window {n} drafts", r.returncode == 0, r.stdout + r.stderr)
+    PRINTED[page] = r.stdout
     return page
 
 
@@ -87,11 +87,14 @@ def journeys(td):
     add("settled", "the old gateway stays closed — it lost messages", "--window", "w1", "--source", sot)
     add("open", "write the report; done when the user has read it", "--window", "w1")
     ok("a first error goes in as text", learn("00000001", "text", "--surfaces", "reports").returncode == 0)
-    one = fill(window(td, 1, None, ["make the numbers honest", ("w", str(sot))]), sot)
+    one = window(td, 1, None, ["make the numbers honest", ("w", str(sot))])
+    ok("a finish line nobody filled in is not called crossed", not any("DONE_WHEN" in w for w in lint_handoff.lint(one, run=True)["warnings"]))
+    fill(one, sot)
     r = run("lint_handoff.py", one)
     ok("a finished page is clean", r.returncode == 0, r.stdout)
     said = one.read_text(encoding="utf-8").rsplit("```text\n", 1)[1].split("\n```")[0]
     ok("the opening is one /goal that says when it ends", said.startswith("/goal ") and one.name in said.splitlines()[0] and "DONE_WHEN" in said.splitlines()[1] and "40" in said.splitlines()[1] and len(said) < 4000, len(said))
+    ok("the opening sends a costly result out when it is made", any("VERIFIED" in l for l in said.splitlines()[2:]))
 
     line = lint_handoff.fields(one.read_text(encoding="utf-8"))["CHECK"]
     go = lambda: subprocess.run(["/bin/bash", "-c", line], capture_output=True, text=True, env=ENV, cwd="/")
@@ -121,7 +124,10 @@ def journeys(td):
     st.write_text("\n".join(l for l in body.splitlines() if not l.startswith("S1\t")) + "\n", encoding="utf-8")
     ok("J3 a deleted row is reported", "S1 deleted" in go().stdout and any("S1 deleted" in e for e in lint_handoff.lint(three)["errors"]))
     st.write_text(body, encoding="utf-8")
-    ok("J3 what the user wants ends with his words", run("state.py", "close", st, "W1", "--because", "done", "--window", "w3").returncode == 2)
+    ok("J3 what the user wants ends with the user's words", run("state.py", "close", st, "W1", "--because", "done", "--window", "w3").returncode == 2)
+    rules, own = td / "RULES.md", td / "own.tsv"
+    rules.write_text("Every number carries its command.\n", encoding="utf-8"), own.write_text(st.read_text(encoding="utf-8"), encoding="utf-8")
+    ok("J3 or when its rule stands where every window reads it", run("state.py", "close", own, "W1", "--because", "「every number carries its command」 stands in the rules", "--source", rules, "--window", "w3").returncode == 0 and run("state.py", "close", st, "W1", "--because", "「every number is nice」 stands there", "--source", rules, "--window", "w3").returncode == 2)
 
     lever = td / "lever.sh"
     lever.write_text("exit 0\n", encoding="utf-8")
@@ -138,6 +144,13 @@ def journeys(td):
     led2.write_text(led.read_text(encoding="utf-8"), encoding="utf-8")
     down = lambda *a: run("lessons.py", "climb", led2, "--class", "claimed without looking", "--window", "w2", "--rung", "text", *a).returncode
     ok("J4 below the step it had, only with an owned debt", (down(), down("--proof", "OWED: no check covers every place where this can happen")) == (1, 0))
+    low = lambda *a: run("lessons.py", "climb", led2, "--class", "claimed without looking", *a)
+    run("lessons.py", "add", led2, "--class", "claimed without looking", "--window", "w3", "--found-by", "user", "--what", "again", "--when-do", "x -> y", "--rung", "text", "--surfaces", "reports")
+    ok("J4 what came back stands on the highest step it ever reached, and a lower one is no climb", "now tool" in run("lessons.py", "rank", led2).stdout and "stands on tool" in low("--window", "w4", "--rung", "list", "--landed", lever).stdout, run("lessons.py", "rank", led2).stdout)
+    run("lessons.py", "retire", led2, "--class", "claimed without looking", "--because", "the step is gone", "--window", "w5")
+    run("lessons.py", "add", led2, "--class", "claimed without looking", "--window", "w6", "--found-by", "user", "--what", "again", "--when-do", "x -> y", "--rung", "text", "--surfaces", "reports")
+    ok("J4 after the whole class was retired it begins at the bottom again", "now text" in run("lessons.py", "rank", led2).stdout and low("--window", "w6", "--rung", "list", "--landed", lever).returncode == 0, run("lessons.py", "rank", led2).stdout)
+    ok("J4 the reason stands in the same line as the relapse", "OWED" not in run("lessons.py", "add", led2, "--class", "claimed without looking", "--window", "w7", "--found-by", "self", "--what", "again", "--when-do", "x -> y", "--rung", "text", "--surfaces", "reports", "--proof", "OWED: it is seen at once and costs one more look").stdout.split("this window")[1] and run("lessons.py", "check", led2, "--window", "w7").returncode == 0)
     ok("J4 the inherited check runs once a day, with the ledger, not at every opening", "ALL GREEN 2 check(s) ran, 3 row(s)" in run("state.py", "check", st, "--ledger", led).stdout and "ALL GREEN 1 check(s) ran, 3 row(s)" in go().stdout, go().stdout)
     ok("J4 retired leaves the ranking and the checks", run("lessons.py", "retire", led, "--class", "claimed without looking", "--because", "the step is gone", "--window", "w3").returncode == 0
        and "claimed" not in run("lessons.py", "rank", led).stdout and "ALL GREEN 1 check(s) ran, 3 row(s)" in run("state.py", "check", st, "--ledger", led).stdout, go().stdout)
@@ -159,11 +172,11 @@ def journeys(td):
     raw = window(td, 4, three, ["next"])
     ok("J5 an unfinished page is refused", any("slot(s) nobody filled" in e for e in lint_handoff.lint(raw)["errors"]))
 
-    t2 = two.read_text(encoding="utf-8")
-    ok("words given twice are kept twice", t2.count("「do not delete it」") == 2)
-    ok("a bare yes carries its question", "「同意 (answering: Two ways. Ship version 2 now?)」" in t2)
-    ok("a bare ok without a question is only counted", "「ok" not in t3 and "/clear" not in t3)
-    ok("words after a command are kept", "「/goal finish the report first」" in t3)
+    t2, s3 = PRINTED[two], PRINTED[three]
+    ok("words given twice are shown twice", t2.count(" do not delete it\n") == 2, t2)
+    ok("a bare yes carries its question", " 同意 (answering: Two ways. Ship version 2 now?)" in t2)
+    ok("a bare ok without a question is only counted", ":00 ok" not in s3 and "/clear" not in s3)
+    ok("words after a command are kept", " /goal finish the report first" in s3)
     leak = td / "HANDOFF_9.md"
     leak.write_text(t3.replace("## Why\n", "## Why\npassword=" + "a1b2c3d4e5f6g7\n"), encoding="utf-8")
     ok("J6 a credential is refused and not repeated", any("secret" in e for e in lint_handoff.lint(leak)["errors"]) and "a1b2c3d4" not in run("lint_handoff.py", leak).stdout)
@@ -177,7 +190,7 @@ def journeys(td):
     rec.write_text(kept + "\n" + json.dumps({"type": "user", "origin": {"kind": "human"}, "timestamp": "2026-01-02T09:00:00Z", "message": {"content": "one more thing: use the other feed"}}), encoding="utf-8")
     r = run("receive.py", three)
     ok("J8 and what is said later comes first", r.returncode == 1 and r.stdout.index("use the other feed") < r.stdout.index("ALL GREEN"), r.stdout)
-    ok("J8 the writer hears of it too", any("the user spoke" in w for w in lint_handoff.lint(three)["warnings"]))
+    ok("J8 the writer hears of it too", any("the user spoke 1 more" in w for w in lint_handoff.lint(three)["warnings"]))
     rec.write_text(kept, encoding="utf-8")
     grant = record(td / "grant.jsonl", ("a", "Say the word and I will install it."), "授权", ("a", "Fine."), "ok", '<pasted_content id="1">' + "table " * 90 + '</pasted_content id="1"> use this', "[Image #2]")
     said = records.read_session(str(grant))[0]
@@ -185,7 +198,7 @@ def journeys(td):
     ok("a pasted text is named, a picture is not lost", any("[pasted, 540 characters: table" in t and "use this" in t for _, t in said) and any(t == "[image]" for _, t in said), said)
     queued = td / "queued.jsonl"
     queued.write_text("\n".join(json.dumps({"type": "attachment", "timestamp": f"2026-01-02T03:0{i}:00Z", "attachment": {"type": "queued_command", "prompt": t, **o}}) for i, (t, o) in enumerate([("stop, use the other feed", {}), ("a helper reports back", {"origin": {"kind": "agent"}})])), encoding="utf-8")
-    ok("what he types while the model is busy counts, what a helper sends does not", [t for _, t in records.read_session(str(queued))[0]] == ["stop, use the other feed"])
+    ok("what the user types while the model is busy counts, what a helper sends does not", [t for _, t in records.read_session(str(queued))[0]] == ["stop, use the other feed"])
     ok("the whole paste can be read", run("record.py", "said", grant).stdout.count("table") == 90)
     ok("a place in the record can be read around", "Say the word" in run("record.py", "around", grant, "2", "-n", "1").stdout and "1 place(s)" in run("record.py", "find", grant, "install it").stdout)
     other = td / "other.jsonl"
@@ -198,12 +211,68 @@ def journeys(td):
 
     a, b = td / "HANDOFF_same.md", td / "HANDOFF_4.md"
     run("draft.py", "--predecessor", three, "--out", a, "--session", td / "00000004-rec.jsonl")
-    ok("J7 drafting twice gives the same page", a.read_text(encoding="utf-8").replace(a.name, b.name) == raw.read_text(encoding="utf-8"))
+    ok("J7 drafting twice gives the same page", a.read_text(encoding="utf-8").replace(a.stem, b.stem) == raw.read_text(encoding="utf-8"))
     before = three.read_text(encoding="utf-8")
     run("state.py", "sync", st, three)
     ok("J7 a second sync changes nothing", three.read_text(encoding="utf-8") == before)
     ok("a draft never overwrites", run("draft.py", "--predecessor", two, "--out", three).returncode == 2 and three.read_text(encoding="utf-8") == before)
     return three, sot
+
+
+def heard(td):
+    st, led, sot, page = td / "line_STATE.tsv", td / "LESSONS.tsv", td / "sot.md", td / "HANDOFF_1.md"
+    sot.write_text("D1: the old gateway stays closed.\nHe said: numbers that hold. And: the weekly one first.\nD2: never a second gateway beside the first one, whatever it costs in speed.\n", encoding="utf-8")
+    row = lambda *a: run("state.py", "add", st, *a, "--window", "w1").stdout
+    row("want", "「numbers that hold」 — so every number carries its command", "--source", sot)
+    row("settled", "the old gateway stays closed", "--source", sot)
+    (td / "guard.sh").write_text("exit 0\n", encoding="utf-8")
+    learn = lambda w, c, what: run("lessons.py", "add", led, "--class", c, "--window", w, "--found-by", "check", "--what", what, "--when-do", "before saying done -> run it", "--rung", "text", "--surfaces", "reports")
+    learn("00000001", "said done too early", "called the export finished with three orders missing")
+    told = row("fact", "the feed is complete since March, except for the two days in May. The venue itself was closed on these")
+    row("settled", "「never a second gateway beside the first one」, whatever it costs in speed. Reopen when the first one fails", "--source", sot)
+    row("open", "write the report", "--check", "test -e report.md")
+    row("open", "「the weekly one first」 — send the weekly list by 2026-03-02; the daily one can wait. It was late twice in a row", "--source", sot)
+    learn("0000000f", "another window's", "looked at the wrong folder")
+    run("lessons.py", "climb", led, "--class", "said done too early", "--window", "00000001", "--rung", "tool", "--landed", td / "guard.sh", "--what", "a guard that was built", "--when-do", "before saying done -> run it", "--surfaces", "reports", "--check", f"test -e {sot}", "--proof", "test -e nowhere")
+    ok("P0 the guard is in the ledger", "a guard that was built" in led.read_text(encoding="utf-8"))
+    rec = record(td / "00000001-rec.jsonl", "make the numbers honest", "do not delete it", ("h", f"Read {page} and tell me what is missing"))
+    r = outside.spawn("draft.py", "--first", "--state", st, "--ledger", led, "--out", page, "--session", rec).stdout
+    text = page.read_text(encoding="utf-8")
+    ok("P1 the user's words are shown to the writer and are not on the page", "do not delete it" in r and "make the numbers honest" in r and "do not delete it" not in text and "SAID_UNTIL=2026-01-02T03:01:00, 2 times" in text and "FROM_THE_USER=<FILL" in text, r + text[-600:])
+    ok("P1 and nothing else is written", sorted(p.name for p in td.iterdir() if "HANDOFF" in p.name) == [page.name])
+    ok("P9 an older want is the rule that came of it, not the words", "so every number carries its command" in text and "numbers that hold" not in text, text[-1800:])
+    ok("P9 an older fact is known by its first sentence, and its writer saw that at once", "except for the two days in May. …" in text and "venue itself" not in text and "later windows read: the feed is complete since March, except for the two days in May. …" in told, told)
+    ok("P9 unfinished work begins with what to do, not with who said it", "- O2 send the weekly list by 2026-03-02; …" in text and "the weekly one first" not in text, text[text.find("**Unfinished"):][:300])
+    ok("P9 a settled route stands whole, with what would reopen it", "「never a second gateway" in text and "Reopen when the first one fails" in text)
+    ok("P9 the command of a check is run, not copied", "write the report (its check says when it is done)" in text and "report.md" not in text)
+    fill(page, sot)
+    ok("P3 one slot filled, the page is clean", not any(lint_handoff.lint(page, run=True).values()), lint_handoff.lint(page, run=True))
+    r = run("receive.py", page).stdout
+    ok("P4 the receiver hears nothing twice", "THE USER SAID 0 THING(S)" in r and "DONE_WHEN" not in r, r)
+    ok("P5 and sees what went wrong in the window before, not in others, and no guard as a fault", "WENT WRONG IN THE WINDOW BEFORE, 1" in r and "three orders missing ⇒ before saying done" in r and "wrong folder" not in r and "guard that was built" not in r, r)
+    (td / "made_later.md").write_text("x", encoding="utf-8")
+    r = run("receive.py", page)
+    ok("P6 a finish line that is crossed when the window opens is said, and is not green", r.returncode == 1 and "DONE_WHEN passes already" in r.stdout, r.stdout)
+    (td / "made_later.md").unlink()
+
+    good, kept, listed = page.read_text(encoding="utf-8"), rec.read_text(encoding="utf-8"), "- 2026-01-02T03:00:00 「make the numbers honest」 → decision S1\n- 2026-01-02T03:01:00 「do not delete」 → nothing: shortened by hand\n"
+    bare = re.sub(r"(?m)^(?:SAID_UNTIL|FROM_THE_USER)=.*\n", "", good)
+    late = json.dumps({"type": "user", "origin": {"kind": "human"}, "timestamp": "2026-01-02T09:00:00Z", "message": {"content": "one more thing"}})
+    page.write_text(bare.replace("## State of the line", "## Why the user had to speak\n\n" + listed + "\n## State of the line"), encoding="utf-8")
+    ok("P7 a page from before 3.0.19: nothing came after it", "THE USER SAID 0 THING(S)" in run("receive.py", page).stdout and not lint_handoff.lint(page)["errors"], (run("receive.py", page).stdout, lint_handoff.lint(page)))
+    rec.write_text(kept + "\n" + late, encoding="utf-8")
+    r = run("receive.py", page)
+    ok("P7 a page from before 3.0.19: what came after it is heard", r.returncode == 1 and "THE USER SAID 1 THING(S)" in r.stdout and "one more thing" in r.stdout, r.stdout)
+    rec.write_text(kept, encoding="utf-8")
+    page.write_text(bare, encoding="utf-8")
+    ok("P7 a page that does not say up to when the user was heard is not taken for silence", "UNKNOWN whether the user said anything" in run("receive.py", page).stdout and "0 THING(S)" not in run("receive.py", page).stdout and any("SAID_UNTIL" in w for w in lint_handoff.lint(page)["warnings"]))
+
+    away = td / "SOT"
+    away.mkdir(), page.unlink()
+    (away / page.name).write_text(good.replace(str(page), str(away / page.name)), encoding="utf-8")
+    rec.write_text(kept.replace(str(page), str(away / page.name)) + "\n" + late, encoding="utf-8")
+    r = run("receive.py", away / page.name).stdout
+    ok("P8 a page that was moved hears the user all the same", "THE USER SAID 1 THING(S)" in r and "UNKNOWN" not in r, r)
 
 
 def findings(td, page, sot):
@@ -231,11 +300,8 @@ def findings(td, page, sot):
         "a finish line that says nothing": (sub(r"^DONE_WHEN=.*$", "DONE_WHEN=`false`"), "says nothing"),
         "a finish line that does not run": (sub(r"^DONE_WHEN=.*$", "DONE_WHEN=`no-such-command`"), "does not run"),
         "checked by himself": (sub(r"^VERIFIED=.*$", "VERIFIED=I looked at it"), "VERIFIED needs"),
+        "a costly result excused in a word": (sub(r"^VERIFIED=.*$", "VERIFIED=NOT_APPLICABLE: fine"), "VERIFIED needs"),
         "no reasons": (sub(r"(## Why\n\n).*\n", r"\1It went well.\n"), "## Why is missing"),
-        "a time he spoke left out": (sub(r"^- 20.*「.*\n", ""), "the user spoke"),
-        "a decision nothing holds": (sub(r"→ decision S1", "→ decision noted"), "decision that no row"),
-        "a gap no lesson covers": (sub(r"→ decision S1", "→ missing patience"), "ledger has no such row"),
-        "nothing, without why": (sub(r"→ decision S1", "→ nothing"), "nothing, but not why"),
         "another predecessor": (sub(r"^PREDECESSOR_SHA256=.*$", "PREDECESSOR_SHA256=" + "0" * 64), "PREDECESSOR_SHA256 is not"),
         "a first command that skips what came later": (sub(r"^CHECK=.*$", "CHECK=python3 state.py check x"), "CHECK does not run receive.py"),
         "a page sent on under a path that is not there": (lambda t: t.replace(str(page), "/private/nowhere/" + page.name), "the receiver is sent to"),
@@ -251,6 +317,10 @@ def findings(td, page, sot):
         "a value left as TBD": (sub(r"^NEXT_GATE=.*$", "NEXT_GATE=TBD"), "nobody filled"),
         "an empty value": (sub(r"^NEXT_GATE=.*$", "NEXT_GATE="), "nobody filled"),
         "the state file gone": (sub(r"^LINE_STATE=.*$", "LINE_STATE=/no/such/state.tsv"), "is not there"),
+        "a decision nothing holds": (sub(r"^FROM_THE_USER=.*$", "FROM_THE_USER=S1 and S77"), "names S77"),
+        "what the user decided left out": (sub(r"^FROM_THE_USER=.*\n", ""), "FROM_THE_USER is missing"),
+        "what the user decided waved away": (sub(r"^FROM_THE_USER=.*$", "FROM_THE_USER=everything is in"), "names no row"),
+        "nothing decided, without why": (sub(r"^FROM_THE_USER=.*$", "FROM_THE_USER=none"), "names no row"),
         "a page copied by hand": (lambda t: re.sub(r"<!-- STATE:.*? -->", "", re.sub(r"^LINE_STATE=.*\n", "", t, flags=re.M)), "no LINE_STATE")}
     for i, (name, (hurt, want)) in enumerate(damage.items()):
         d = td / f"hurt{i}"
@@ -258,6 +328,10 @@ def findings(td, page, sot):
         (d / page.name).write_text(hurt(good), encoding="utf-8")
         r = lint_handoff.lint(d / page.name, run=True)
         ok("lint: " + name, hurt(good) != good and any(want in x for x in r["errors"] + r["warnings"]), r)
+    cheap = td / "cheap" / page.name
+    cheap.parent.mkdir()
+    cheap.write_text(re.sub(r"^VERIFIED=.*$", "VERIFIED=NOT_APPLICABLE: three notes were sorted, git takes a mistake back in a minute", good, flags=re.M), encoding="utf-8")
+    ok("lint: work that costs little needs no second helper", not any("VERIFIED" in x for x in sum(lint_handoff.lint(cheap).values(), [])))
     fine = td / "HANDOFF_fine.md"
     unread = td / "HANDOFF_unread.md"
     unread.write_text(good.replace(page.name, unread.name), encoding="utf-8")
@@ -295,43 +369,13 @@ def properties(td, n=60):
             return
 
 
-def old_chains(td, n=150):
-    if not (ROOT / "scripts" / "import_old.py").exists():
-        return
-    import import_old
-    r = random.Random(7)
-    link = ["前件全部 DO_NOT_REOPEN 项", "同前件", "前件同名栏全部", "W1 同节各项", "继承 W1 的全部 DO_NOT_REOPEN_UNLESS_TRIGGERED 项", "W1 §5 REJECTED 列表", "all predecessor items", "predecessor's list"]
-    for i in range(n):
-        trail, want = [], []
-        for k in range(r.randint(1, 6)):
-            own = [f"{r.choice(['F', 'old gateway ', '颜色分组', 'a/b split'])}{i % 7}{k}{j}{r.choice(['', '（已否）', ' (closed)'])}" for j in range(r.randint(0, 3))]
-            aside = [f"补发{i % 7}{k}"] if r.random() < .3 else []
-            items = own + ([r.choice(link)] if trail and r.random() < .7 else [])
-            r.shuffle(items)
-            p = td / f"HANDOFF_c{i}_W{k + 1}.md"
-            p.write_text((f"PREDECESSOR_HANDOFF_ID={trail[-1]}\n" if trail else "") + ("" if r.random() < .1 and not own else "DO_NOT_REOPEN_UNLESS_TRIGGERED=" + (" · ".join(items) or "NONE") + "\n")
-                         + (f"## 5\n- REJECTED / 不再提（不重开）：{aside[0]} · 同 W1 §5 列表\n" if aside else ""), encoding="utf-8")
-            trail.append(p)
-            want.append(own + aside)
-        cut = r.randrange(len(trail) - 1) if len(trail) > 1 and r.random() < .2 else None
-        if cut is not None:
-            trail[cut].rename(td / f"gone{i}.md")
-            want = want[cut + 1:]
-        kept, ask, _ = import_old.settled(trail[-1])
-        lost = [w for w in sum(want, []) if import_old._dnr_core(w) not in import_old._dnr_core("\n".join(t for t, _ in kept))]
-        if lost or (cut is not None) != any("may be missing" in t for t, _ in ask) or any(state.unsourced(t, str(p), "settled") for t, p in kept):
-            ok("property: old trails import whole", False, f"{i} lost {lost[:3]} kept {kept[:3]} ask {ask}")
-            return
-
-
 OFF = [
     ("lint_handoff.py", "page = path.suffix == \".md\" and (", "page = bool(", "outside"),
     ("record.py", "else \"\\n\".join(b.get(\"text\", \"\") for b in a.get(\"prompt\") or [] if isinstance(b, dict))", "else \"\"", "outside"),
     ("state.py", "    elif row[\"kind\"] == \"open\" and not row[\"check\"] and not now", "    elif False", "outside"),
     ("state.py", "gone = [r for r in rows if window and", "gone = [r for r in rows if False and", "outside"),
     ("state.py", "if ran else f\"NOTHING RAN", "if ran + agree else f\"NOTHING RAN", "outside"),
-    ("import_old.py", "            if re.search(r\"例外|exception\", it, re.I):", "            if False:", "outside"),
-    ("state.py", "if lost:\n            out", "if False:\n            out"),
+    ("state.py", "        if lost:\n            out.append(f\"{kind} row(s)", "        if False:\n            out.append(f\"{kind} row(s)"),
     ("state.py", "live = [r for r in rows if r[\"kind\"] == kind and not r[\"closed\"]]", "live = [r for r in rows if r[\"kind\"] == kind]"),
     ("state.py", "        fcntl.flock(fd, fcntl.LOCK_EX)", "        pass", "outside"),
     ("state.py", "r[\"kind\"] in SOURCED and not r[\"source\"]", "False"),
@@ -366,12 +410,11 @@ OFF = [
     ("record.py", "    if not known and os.path.getsize(record):", "    if False:"),
     ("record.py", ".get(\"type\") == \"queued_command\":", ".get(\"type\") == \"none\":"),
     ("lessons.py", "0.5 ** ((len(order) - 1 - order.index(r[\"window\"])) / half_life)", "1"),
-    ("lessons.py", "{**now[c], \"when_do\": usual(seen[c])}", "now[c]"),
+    ("lessons.py", "\"when_do\": usual(seen[c]), ", ""),
     ("lessons.py", "len({r[\"window\"] for r in seen if r[\"when_do\"] == w})", "sum(r[\"when_do\"] == w for r in seen)"),
     ("lessons.py", "for n, r in enumerate(seen) if r[\"rung\"] != RETIRED}", "for n, r in enumerate(seen)}"),
     ("receive.py", "    if taken:", "    if False:"),
     ("record.py", "if PRIVATE.search(p):", "if False:"),
-    ("draft.py", "if a.out.exists():", "if False:"),
     ("draft.py", "    ranked = lessons.rank(lessons.load(ledger))", "    ranked = []"),
     ("record.py", "text, full = lint_handoff.redact(text), lint_handoff", "text, full = text, lint_handoff", "outside"),
     ("record.py", "msg = [b for b in msg if isinstance(b, dict)]", "pass", "outside"),
@@ -390,26 +433,9 @@ OFF = [
     ("lint_handoff.py", "for p in state.problems(state.load(rows_at), rows_at)]", "for p in []]"),
     ("lint_handoff.py", "(\"STATE:BEGIN\" in text or not", "(not"),
     ("lint_handoff.py", " or len(set(said) & set(legal)) > 1", "", "outside"),
-    ("lint_handoff.py", "if state.TRIVIAL.fullmatch(cmd[1]) or not code or code in (126, 127):", "if False:"),
-    ("lint_handoff.py", "        elif cmd and run:", "        elif cmd:"),
     ("lint_handoff.py", "if not report or", "if False and not report or"),
-    ("lint_handoff.py", "if len(said) > len(answers):", "if False:"),
-    ("lint_handoff.py", "if not any(path.name in h for h in helpers)", "if False and not any(path.name in h for h in helpers)"),
-    ("lint_handoff.py", "elif m[1] == \"missing\" and", "elif False and"),
-    ("lint_handoff.py", "elif m[1] == \"decision\" and", "elif False and"),
-    ("import_old.py", "if len(c) < 2 or (", "if len(c) < 4 or (", "outside"),
-    ("import_old.py", "    if broke:", "    if False:", "chains"),
-    ("import_old.py", "or STILL.search(l[m.end():])]", "or False]", "outside"),
-    ("import_old.py", "for t, p in forgotten(pred)]", "for t, p in []]", "outside"),
-    ("import_old.py", "if LEFT.match(l)]", "if False]", "outside"),
-    ("import_old.py", "if BOUND.match(l)]", "if False]", "outside"),
-    ("import_old.py", "if twice[c] > 1 else c)", "if False else c)", "outside"),
-    ("import_old.py", "            rows.append((\"open\", f\"{step}", "            str((\"open\", f\"{step}", "outside"),
-    ("draft.py", "if os.path.exists(path) or not pred:", "if rows or not pred:", "outside"),
-    ("draft.py", "\"nothing typed in this window\" if record else", "\"nothing typed in this window\" if True else", "outside"),
-    ("import_old.py", "listed = [m[1] for l in lines if (m := LISTED.match(l))]", "listed = []", "chains"),
-    ("import_old.py", "methods += increments(lines)", "pass", "outside"),
-    ("import_old.py", "rows = [(\"limit\", t, pred) for t in limits(lines)]", "rows = []", "outside"),
+    ("lint_handoff.py", "if not any(path.name in h for h in records.read_session(record)[3])", "if False"),
+    ("draft.py", "if pred and not os.path.exists(path):", "if False:", "outside"),
     ("record.py", "(.*?)</command-args>\", re.S)", "(.*?)</command-args>\")", "audit"),
     ("record.py", "\\s+(.+)\", re.S))", "\\s+(.+)\"))", "audit"),
     ("record.py", "if \" \".join(full.split()) + note != before:", "if not said or said[-1][1] != text + note:", "audit"),
@@ -428,21 +454,13 @@ OFF = [
     ("state.py", "return bool(said) and all(said) and not refuses(before, strict, row=True)", "return bool(said) and any(said) and not refuses(before, strict, row=True)", "audit"),
     ("state.py", "    for rid, old in first.items():", "    for rid, old in {}.items():", "audit"),
     ("state.py", "\"log\", \"-p\",", "\"log\", \"-p\", \"-1\",", "audit"),
-    ("state.py", " or rid in shut and not new[\"closed\"]:", ":", "audit"),
-    ("state.py", "    red = [*more, *red]", "    pass", "audit"),
+    ("state.py", " + [\"closed\"] * (rid in shut and not new[\"closed\"])", "", "audit"),
     ("lint_handoff.py", "if i not in have]", "if False]", "audit"),
-    ("lint_handoff.py", "for l in odd], re.search(", "for l in []], re.search(", "audit"),
-    ("lint_handoff.py", "            errors += [f\"{a}: {b}\" for a, b in changed(", "            [f\"{a}: {b}\" for a, b in changed(", "audit"),
     ("record.py", "if words and name not in SETTINGS:", "if len(words) >= 8:", "audit"),
     ("record.py", "if words and name not in SETTINGS:", "if words:", "audit"),
     ("record.py", "if words and name not in SETTINGS:", "if False:"),
     ("record.py", "            before = None", "            pass", "audit"),
-    ("import_old.py", "not state.unsourced(t, str(s), k) else", "not state.unsourced(t, str(s)) else", "outside"),
-    ("lint_handoff.py", "        left.remove(line) if line else late.append((at, whole))", "        line or late.append((at, whole))", "audit"),
-    ("lint_handoff.py", "        left.remove(line) if line else late.append((at, whole))", "        line and left.remove(line)"),
-    ("lint_handoff.py", "    left, late = bullets(text), []", "    left, late = [l for l in text.splitlines() if l.startswith(\"- \")], []", "audit"),
     ("lint_handoff.py", "return os.path.expanduser(f.get(key", "return str(f.get(key", "audit"),
-    ("lint_handoff.py", "matched(text, record)[1] if now and os.path.isfile(record) else []", "matched(text, record)[1] if now and os.path.isfile(rows_at) else []", "audit"),
     ("state.py", "BREAK.split(re.sub(r\"（[^（）]*）|\\([^()]*\\)\", \" \", before))", "BREAK.split(before)", "audit"),
     ("state.py", "LEAVE.sub(\" \", clause) if row else clause", "clause", "audit"),
     ("state.py", "LEAVE.sub(\" \", clause) if row else clause", "LEAVE.sub(\" \", clause)", "audit"),
@@ -450,10 +468,41 @@ OFF = [
     ("state.py", "if now[1] in ids and now[1][0] == r[\"id\"][0] else", "if True else", "audit"),
     ("state.py", "    return unsourced(words[1], words[2]) if words else", "    return \"\" if words else", "audit"),
     ("state.py", "or window and r[\"kind\"] == \"open\" and", "or False and", "audit"),
-    ("state.py", "        if kind == \"method\" and window:", "        if False:", "audit"),
     ("state.py", " or r[\"kind\"] == a.id and not r[\"closed\"]]", "]", "audit"),
     ("lessons.py", "    guarded = level < RUNGS.index(\"tool\") or p[\"check\"]", "    guarded = True", "audit"),
     ("lessons.py", "if level and \"# its check was retired in\" not in r[\"proof\"] and", "if level and", "audit"),
+    ("lint_handoff.py", "not re.match(r\"NOT_APPLICABLE\\s*:\\s*\\S.{19,}\", get(\"VERIFIED\"), re.S)", "True", "journeys"),
+    ("lint_handoff.py", "NOT_APPLICABLE\\s*:\\s*\\S.{19,}", "NOT_APPLICABLE", "journeys"),
+    ("receive.py", "r[\"window\"] == window and ", "", "heard"),
+    ("receive.py", " and r[\"found_by\"] != lessons.CLIMB", "", "heard"),
+    ("state.py", " or r[\"kind\"] in WHOLE or end == len(text) else", " or end == len(text) else", "heard"),
+    ("state.py", "                text = begins(r)\n", "                pass\n", "heard"),
+    ("state.py", "    red = [*more, *red]", "    pass", "audit"),
+    ("draft.py", "    if a.out.exists():", "    if False:"),
+    ("state.py", "None if r[\"kind\"] in WHOLE else re.match(", "None if True else re.match(", "heard"),
+    ("state.py", "SENTENCE.finditer(text)", "SENTENCE.finditer(\"\")", "heard"),
+    ("state.py", "(\"kind\", \"check\") if old[\"kind\"] == \"open\" else ", "", "audit"),
+    ("state.py", "(\"kind\", \"check\") if old[\"kind\"] == \"open\" else", "(\"kind\",) if old[\"kind\"] == \"open\" else", "audit"),
+    ("state.py", "if r[\"kind\"] != \"open\" or not path else missing(r[\"source\"])):", "):", "audit"),
+    ("state.py", "if r[\"kind\"] != \"open\" or not path else", "if r[\"kind\"] != \"open\" else", "audit"),
+    ("lessons.py", "last, top = same[-1], height(same)", "last, top = same[-1], RUNGS.index(same[-1][\"rung\"])"),
+    ("lessons.py", ", \"rung\": RUNGS[height([r for r in rows if r[\"class\"] == c])]}", "}"),
+    ("lessons.py", "for r in same[since:] if", "for r in same if"),
+    ("lint_handoff.py", "if at > until or n >= heard]", "if at > until]", "outside"),
+    ("lint_handoff.py", "if at > until or n >= heard]", "if n >= heard]", "heard"),
+    ("lint_handoff.py", "if \"SAID_UNTIL\" in f or not old:", "if False:", "heard"),
+    ("lint_handoff.py", "        old = re.findall(", "        old = [] and re.findall(", "heard"),
+    ("lint_handoff.py", "        if after:", "        if False:"),
+    ("lint_handoff.py", "            out, after = [*out, str(exc)], []", "            after = []", "heard"),
+    ("lint_handoff.py", "        if gone:", "        if False:"),
+    ("lint_handoff.py", "    if not held and \"SAID_UNTIL\" in f:", "    if False:"),
+    ("lint_handoff.py", "len(state.norm(none[1])) < 3:", "False:", "outside"),
+    ("lint_handoff.py", "None if \"<FILL: \" in line else re", "re", "journeys"),
+    ("lint_handoff.py", "\"passes already\" if not code else", "\"\" if not code else", "heard"),
+    ("lint_handoff.py", "if state.TRIVIAL.fullmatch(cmd[1]):", "if False:"),
+    ("lint_handoff.py", "        elif run and (why := crossed(f)):", "        elif (why := crossed(f)):"),
+    ("receive.py", "bool(new or taken or done)", "bool(new or taken)", "heard"),
+    ("draft.py", "        for at, t in said:\n            print(", "        for at, t in []:\n            print(", "heard"),
     ("record.py", "*glob.glob(str(Path.home() / \".claude*\"))", "", "audit"),
     ("record.py", "os.environ.get(\"CLAUDE_CONFIG_DIR\", \"\"), *", "*", "audit"),
     ("record.py", "found = {os.path.realpath(p): p for", "found = {p: p for", "audit"),
@@ -483,7 +532,7 @@ def switched_off():
             ok("switched off: " + why, not why)
 
 
-STEPS = {"journeys": lambda p: findings(p, *journeys(p)), "properties": properties, "chains": old_chains, "outside": lambda p: FAILED.extend(outside.main()), "audit": lambda p: FAILED.extend(outside.audit(p))}
+STEPS = {"journeys": lambda p: findings(p, *journeys(p)), "heard": heard, "properties": properties, "outside": lambda p: FAILED.extend(outside.main()), "audit": lambda p: FAILED.extend(outside.audit(p))}
 
 
 def one_step(name):

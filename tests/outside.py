@@ -62,21 +62,10 @@ def clean(page):
 def second(t):
     t.mkdir()
     from concurrent.futures import ThreadPoolExecutor
-    w1, w2, w3 = t / "HANDOFF_20260101_W1.md", t / "HANDOFF_20260102_W2.md", t / "HANDOFF_20260103_W3.md"
-    w1.write_text("DO_NOT_REOPEN_UNLESS_TRIGGERED=NONE\n## 5. Limits\n- REJECTED / 不再提（不重开）：旧版导出 · 补发\n", encoding="utf-8")
-    w2.write_text(f"PREDECESSOR_HANDOFF_ID={w1}\nDO_NOT_REOPEN_UNLESS_TRIGGERED=W1 §5 REJECTED 列表 · 分支 B 续做\n- REJECTED / 不再提（不重开）：同 W1 §5 列表（含 每周重建 · 逐条拉取）。\n", encoding="utf-8")
-    w3.write_text(f"```text\nPREDECESSOR_HANDOFF_ID={w2}\nCLEARED_FIRST_ACTION=x\nDO_NOT_REOPEN_UNLESS_TRIGGERED=当前这条\nREOPEN_TRIGGERS=new ruling only\nCARRY_FORWARD_AS_ACCEPTED=the feed is complete\n```\n授权边界\n可直接做：read the ledger\n须他定：the release\n\n## 之后\n- 1. install it ⇒ 完成，待装\n- 2. shipped ⇒ 完成\n## 8. METHOD_INCREMENT\n  B7 新增 convert before you compare ⇒ NOT_LANDED=x\n", encoding="utf-8")
     led, st, rec = t / "l.tsv", t / "s.tsv", t / "r.jsonl"
     rec.write_text('{"type":"user","message":{"content":["odd", {"type":"text","text":"stop asking me that"}]},"timestamp":"2026-01-02T03:00:00Z"}\n[1]\n{"type":"assistant","message":{"content":["odd"]}}', encoding="utf-8")
-    r = run("draft.py", "--predecessor", w3, "--state", st, "--ledger", led, "--session", rec, "--out", t / "HANDOFF_20260104_W4.md")
-    got = st.read_text(encoding="utf-8") if st.exists() else ""
-    ok("H1 routes behind a pointer to a section", all(x in got for x in ("旧版导出", "补发", "分支 B 续做", "每周重建", "逐条拉取", "当前这条")), r.stdout + r.stderr + got)
-    ok("H1 and they arrive as settled, not as questions", {r["kind"] for r in state.load(st) if any(x in r["text"] for x in ("旧版导出", "补发", "每周重建", "当前这条"))} == {"settled"}, got)
-    ok("H3 limits, triggers and conclusions", all(x in got for x in ("可直接做：read the ledger", "须他定：the release", "new ruling only", "the feed is complete")), got)
-    ok("H3 finished but not installed", "install it" in got and "shipped" not in got, got)
-    ok("methods under a heading", "convert before you compare" in got, got)
-    ok("what is imported agrees with its source", run("state.py", "check", st).returncode == 0, run("state.py", "check", st).stdout)
-    ok("L1 an odd record is read, not fatal", r.returncode == 0 and "stop asking me that" in (t / "HANDOFF_20260104_W4.md").read_text(encoding="utf-8"), r.stderr[-200:])
+    r = run("draft.py", "--first", "--state", st, "--ledger", led, "--session", rec, "--out", t / "HANDOFF_20260104_W4.md")
+    ok("L1 an odd record is read, not fatal", r.returncode == 0 and "stop asking me that" in r.stdout, r.stderr[-200:])
     many = t / "many.tsv"
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda i: spawn("state.py", "add", many, "open", f"row {i}", "--window", "w"), range(12)))
@@ -97,8 +86,8 @@ def second(t):
     say.write_text("He said: better windows. Later: never mind that one.\n", encoding="utf-8")
     run("state.py", "add", many, "want", "better windows", "--window", "w", "--source", say)
     ok("M1 a want closed by the model", run("state.py", "close", many, "W1", "--because", "I think it is done", "--window", "w").returncode != 0)
-    ok("M1 a want closed with words he never said", run("state.py", "close", many, "W1", "--because", "「drop it」", "--source", say, "--window", "w").returncode != 0)
-    ok("M1 a want closed with his words", run("state.py", "close", many, "W1", "--because", "「never mind that one」", "--source", say, "--window", "w").returncode == 0)
+    ok("M1 a want closed with words the user never said", run("state.py", "close", many, "W1", "--because", "「drop it」", "--source", say, "--window", "w").returncode != 0)
+    ok("M1 a want closed with the user's words", run("state.py", "close", many, "W1", "--because", "「never mind that one」", "--source", say, "--window", "w").returncode == 0)
     ok("M4 a row can be put right", run("state.py", "amend", many, "O1", "row one, clearer", "--because", "said it badly", "--window", "w").returncode == 0 and "now O14" in many.read_text(encoding="utf-8"))
     (t / "bad.tsv").write_text("class\twindow\nx\t1\n", encoding="utf-8")
     r = run("draft.py", "--first", "--state", many, "--ledger", t / "bad.tsv", "--session", rec, "--out", t / "HANDOFF_x.md")
@@ -120,7 +109,7 @@ def third(t):
     add("open", "the tests pass", "--check", "test -e done.flag")
     r = close("O1", "--because", "should be fixed now")
     ok("K1 unfinished work closed against its own check", r.returncode == 2 and "O1" in run("state.py", "show", st).stdout, r.stdout)
-    ok("K1 given up in his words", close("O1", "--because", "「drop the report」", "--source", say).returncode == 0)
+    ok("K1 given up in the user's words", close("O1", "--because", "「drop the report」", "--source", say).returncode == 0)
     add("open", "a second report", "--check", "test -e done.flag")
     (t / "done.flag").write_text("x", encoding="utf-8")
     r = run("state.py", "check", st)
@@ -178,25 +167,14 @@ def third(t):
     old.write_text("\t".join(lessons.COLS[:-1]) + "\nx\tw0\tself\ta\tb\tc\ttext\t\t\n", encoding="utf-8")
     run("lessons.py", "add", old, "--class", "y", "--window", "w1", "--found-by", "self", "--what", "w", "--when-do", "x", "--surfaces", "s", "--rung", "text")
     ok("K5 an older ledger keeps one shape", {l.count("\t") for l in old.read_text(encoding="utf-8").splitlines()} == {len(lessons.COLS) - 1})
-    p1, p2 = t / "HANDOFF_20260101_K1.md", t / "HANDOFF_20260102_K2.md"
-    p1.write_text("DO_NOT_REOPEN_UNLESS_TRIGGERED=route A (old gateway only) · route A (new gateway only)\n## 之后\n- 3. mend the pager\n- 4. count the rows\n", encoding="utf-8")
-    p2.write_text(f"```text\nPREDECESSOR_HANDOFF_ID={p1}\nCLEARED_FIRST_ACTION=work out the size\n  before reading on\nNEXT_GATE=close the list\nDO_NOT_REOPEN_UNLESS_TRIGGERED=route A (either)\n```\n**不准读**（结论在里面）：ANSWERS.md\n授权：commit your own files.\n未完成：remove the leftovers, the user has to run it\n## 之后\n- 1. fix the feed ⇒ 已修第一处，还剩三处\n- 4. count the rows ⇒ 完成\n", encoding="utf-8")
-    imp = t / "imp.tsv"
-    run("draft.py", "--predecessor", p2, "--state", imp, "--ledger", led, "--session", rec, "--out", t / "HANDOFF_20260103_K3.md")
-    got = imp.read_text(encoding="utf-8")
-    ok("K6 the first action and the gate of the last page", "work out the size before reading on" in got and "close the list" in got, got)
-    ok("K6 what must not be read, what is allowed", "ANSWERS.md" in got and "commit your own files" in got, got)
-    ok("K6 unfinished work in a sentence, or half done", "remove the leftovers" in got and "fix the feed" in got, got)
-    ok("K6 unfinished work the next page forgot", "mend the pager" in got and "count the rows" not in got, got)
-    ok("K6 two closed routes that differ in their scope", "old gateway only" in got and "new gateway only" in got, got)
-    ok("K6 and all of it agrees with its source", run("state.py", "check", imp).returncode == 0, run("state.py", "check", imp).stdout)
-    (t / "bare.tsv").write_text("\t".join(state.COLS) + "\n", encoding="utf-8")
-    run("draft.py", "--predecessor", p2, "--state", t / "bare.tsv", "--ledger", led, "--session", rec, "--out", t / "HANDOFF_bare.md")
-    ok("K6 an emptied state file is not filled again", len(state.load(t / "bare.tsv")) == 0)
+    early, late = t / "HANDOFF_20260101_K1.md", t / "HANDOFF_20260103_K3.md"
+    early.write_text("```text\nCLEARED_FIRST_ACTION=work out the size\n```\n", encoding="utf-8")
+    r = run("draft.py", "--predecessor", early, "--state", t / "nowhere.tsv", "--ledger", led, "--session", rec, "--out", late)
+    ok("K6 a line whose rows are nowhere is stopped, not started empty", r.returncode == 2 and "is not there" in r.stdout and not (t / "nowhere.tsv").exists() and not late.exists(), r.stdout + r.stderr)
     keep, record.find_record = record.find_record, lambda: None
-    run("draft.py", "--first", "--state", st, "--ledger", led, "--out", t / "HANDOFF_unknown.md")
+    r = run("draft.py", "--first", "--state", st, "--ledger", led, "--out", t / "HANDOFF_unknown.md")
     record.find_record = keep
-    ok("K7 no record is not silence", "nothing typed" not in (t / "HANDOFF_unknown.md").read_text(encoding="utf-8"))
+    ok("K7 no record is not silence", "no readable record" in r.stdout and "SAID_UNTIL=UNKNOWN" in (t / "HANDOFF_unknown.md").read_text(encoding="utf-8") and "UNKNOWN whether" in run("receive.py", t / "HANDOFF_unknown.md").stdout)
     page = t / "HANDOFF_回执系统.md"
     run("draft.py", "--first", "--state", st, "--ledger", led, "--session", rec, "--out", page)
     ok("K7 a page called receipt is still a page", any("nobody filled" in e for e in lint_handoff.lint(page)["errors"]))
@@ -208,28 +186,27 @@ def third(t):
 def fourth(t):
     t.mkdir()
     st, led, rec = t / "s.tsv", t / "l.tsv", t / "r.jsonl"
+    typed = lambda at, words: {"type": "user", "origin": {"kind": "human"}, "timestamp": f"2026-01-02T{at}Z", "message": {"content": words}}
     rec.write_text("\n".join(json.dumps(x) for x in (
-        {"type": "user", "origin": {"kind": "human"}, "timestamp": "2026-01-02T03:00:00Z", "message": {"content": "go on with it"}},
+        typed("03:00:00", "go on with it"),
         {"type": "attachment", "timestamp": "2026-01-02T03:01:00Z", "attachment": {"type": "queued_command", "origin": {"kind": "human"}, "prompt": [{"type": "text", "text": "delete nothing, see [Image #1]"}, {"type": "image", "source": {}}]}},
-        {"type": "user", "origin": {"kind": "human"}, "timestamp": "2026-01-02T03:02:00Z", "message": {"content": "first of two"}},
-        {"type": "user", "origin": {"kind": "human"}, "timestamp": "2026-01-02T03:02:00Z", "message": {"content": "second of two"}})), encoding="utf-8")
-    old = t / "HANDOFF_20260101_L1.md"
-    old.write_text("```text\nCLEARED_FIRST_ACTION=write the draft\n" + "  read this file and that one first\n" * 30 + "  stop when he says so\nDO_NOT_REOPEN_UNLESS_TRIGGERED=all predecessor items（/a/b.md §7），route Q is read · exception still good: item L (this window) · 例外仍有效：条目 M（本窗）\nUSER_REQUIREMENTS_VERBATIM=\n  「less of my attention」\n```\n## METHOD_INCREMENT\n  B56 新增 想退役一个机制时 → 先放临时目录\n  B57 退役 no longer needed\n", encoding="utf-8")
+        typed("03:02:00", "first of two"))), encoding="utf-8")
+    shown = t / "shown.md"
+    shown.write_text("the draft is written\n", encoding="utf-8")
+    run("state.py", "add", st, "open", "write the draft; " + "read this file and that one first; " * 12 + "stop when he says so", "--window", "r")
+    run("state.py", "add", st, "method", "put it in a temporary place first and compare", "--window", "r")
+    run("state.py", "add", st, "settled", "the draft is written", "--window", "r", "--source", shown)
     page = t / "HANDOFF_20260102_L2.md"
-    run("draft.py", "--predecessor", old, "--state", st, "--ledger", led, "--session", rec, "--out", page)
+    said = run("draft.py", "--first", "--state", st, "--ledger", led, "--session", rec, "--out", page).stdout
     got, text = st.read_text(encoding="utf-8"), page.read_text(encoding="utf-8")
-    ok("L1 words that came with a picture", "delete nothing, see [image]" in text, text[-900:])
+    ok("L1 words that came with a picture", "delete nothing, see [image]" in said, said)
     ok("L2 a long first step is kept whole, and says so where it is cut", "stop when he says so" in got and "(whole: show O1)" in text, got[:600])
-    ok("L3 a method about retiring is not a retired method", "先放临时目录" in got and "no longer needed" not in got, got)
-    ok("L4 an exception is a question, not a settled route", not any(r["kind"] == "settled" and ("exception" in r["text"] or "例外" in r["text"]) for r in state.load(st)) and "item L" in got and "条目 M" in got, got)
-    ok("L4 what stood beside a pointer starts with its own words", any(r["text"].startswith("route Q is read") for r in state.load(st)), got)
-    ok("L5 what he wants is asked for, not forgotten", any(r["kind"] == "open" and "want rows" in r["text"] for r in state.load(st)), got)
     r = run("state.py", "check", st)
     ok("L6 agreeing with a file is not called a check", "ALL GREEN" not in r.stdout and "no check ran" in r.stdout and r.returncode == 0, r.stdout)
     n = next(r["id"] for r in state.load(st) if r["kind"] == "open")
-    ok("L7 unfinished work closed with an x", run("state.py", "close", st, n, "--because", "x", "--window", "r", "--source", old).returncode == 2)
+    ok("L7 unfinished work closed with an x", run("state.py", "close", st, n, "--because", "x", "--window", "r", "--source", shown).returncode == 2)
     ok("L7 unfinished work closed with nothing to show", run("state.py", "close", st, n, "--because", "it is written", "--window", "r").returncode == 2)
-    ok("L7 unfinished work closed with what shows it", run("state.py", "close", st, n, "--because", "it is written", "--window", "r", "--source", old).returncode == 0)
+    ok("L7 unfinished work closed with what shows it", run("state.py", "close", st, n, "--because", "it is written", "--window", "r", "--source", shown).returncode == 0)
     run("state.py", "sync", st, page)
     m = next(r["id"] for r in state.load(st) if r["kind"] == "method" and not r["closed"])
     run("state.py", "amend", st, m, "put it aside first, then compare", "--because", "plainer words", "--window", "r")
@@ -239,16 +216,20 @@ def fourth(t):
     for bad in ("python3 -c 'import pathlib; pathlib.Path(1).unlink()'", "git -C x --no-pager push"):
         ok("L8 refused: " + bad, state.refused(bad))
     ok("L8 a replaced word is no write", not state.refused("python3 -c 'print(\"a\".replace(\"a\", \"b\"))'"))
-    page.write_text(re.sub(r"^- 2026-01-02T03:02:00 .*second of two.*\n", "", page.read_text(encoding="utf-8"), flags=re.M), encoding="utf-8")
-    ok("L9 two things said in one second", "second of two" in run("receive.py", page).stdout)
+    kept = rec.read_text(encoding="utf-8")
+    for name, at in (("two things said in one second", "03:02:00"), ("words typed before the last ones and recorded after them", "03:01:30")):
+        rec.write_text(kept + "\n" + json.dumps(typed(at, "heard too late")), encoding="utf-8")
+        r = run("receive.py", page).stdout
+        ok("L9 " + name, "THE USER SAID 1 THING(S)" in r and "heard too late" in r, r)
 
 
 def fifth(t):
     t.mkdir()
     (t / "a.md").write_text("x", encoding="utf-8")
     ok("M1 a full-width colon ends a path", [p for p, _ in lint_handoff.paths(f"{t}/a.md：the numbers in 「{t}/a.md」")] == [f"{t}/a.md"] * 2, lint_handoff.paths(f"{t}/a.md：the numbers"))
-    line = lambda why: lint_handoff.spoken(t / "p.md", f"## Why the user had to speak\n- 2026-01-02T03:00:00 「x」 → nothing: {why}\n## Next\n", "", set(), set())
-    ok("M2 a reason in four characters is a reason, none is not", not line("外审进度") and line(""))
+    line = lambda held: lint_handoff.spoken(t / "p.md", "", {"FROM_THE_USER": held, "SAID_UNTIL": "NONE"}, {"L1"}, {"proxy goal"})
+    ok("M2 a reason in four characters is a reason, none is not", not line("none: 外审进度") and line("none:") and line("none"))
+    ok("M2 what the user decided is held by a row, a class of this window or a file, and these exist", not line("L1") and not line("proxy goal") and not line(f"{t}/a.md") and line("L1 · L9") and line("all of it") and line(""))
 
 
 def named(t):
@@ -272,17 +253,16 @@ def seventh(t):
     say, st, led, rec = t / "said.md", t / "s.tsv", t / "l.tsv", t / "r.jsonl"
     typed = lambda i, words: json.dumps({"type": "user", "origin": {"kind": "human"}, "timestamp": f"2026-01-02T03:{i:02d}:00Z", "message": {"content": words}}, ensure_ascii=False)
     command = lambda name, args: f"<command-message>{name[1:]}</command-message>\n<command-name>{name}</command-name>\n<command-args>{args}</command-args>"
-    paste = lambda tail: '<pasted_content id="1">' + "the same first sixty characters of a form that he pastes twice in a row " + tail + "</pasted_content>"
+    paste = lambda tail: '<pasted_content id="1">' + "the same first sixty characters of a form that is pasted twice in a row " + tail + "</pasted_content>"
     say.write_text("The first route is closed. The second route is closed.\n不动旧数据。\n", encoding="utf-8")
     add = lambda *a: run("state.py", "add", st, *a, "--window", "w")
     add("settled", "the first route is closed", "--source", say)
     add("settled", "the second route is closed", "--source", say)
     page = t / "HANDOFF_1.md"
-    rec.write_text("\n".join([typed(0, "DO NOT TOUCH PRODUCTION"), typed(1, paste("one")), typed(2, paste("two")), typed(3, command("/goal", "finish the report\nthen stop")), typed(4, command("/clear", "")), typed(5, command("/model", "large"))]), encoding="utf-8")
-    run("draft.py", "--first", "--state", st, "--ledger", led, "--session", rec, "--out", page)
-    good, kept = page.read_text(encoding="utf-8"), rec.read_text(encoding="utf-8")
+    rec.write_text("\n".join([typed(0, "do not touch production"), typed(1, paste("one")), typed(2, paste("two")), typed(3, command("/goal", "finish the report\nthen stop")), typed(4, command("/clear", "")), typed(5, command("/model", "large"))]), encoding="utf-8")
+    good, kept = run("draft.py", "--first", "--state", st, "--ledger", led, "--session", rec, "--out", page).stdout, rec.read_text(encoding="utf-8")
     r = run("receive.py", page)
-    ok("A1 nothing was said after the page, whatever shape it had", "THE USER SAID 0 THING(S)" in r.stdout and good.count("the same first sixty") == 2 and "/model" not in good and "/clear" not in good, r.stdout)
+    ok("A1 nothing was said after the page, whatever shape it had", "THE USER SAID 0 THING(S)" in r.stdout and good.count("the same first sixty") == 2 and "/model" not in good and "/clear" not in good and "do not touch" not in page.read_text(encoding="utf-8"), r.stdout + good)
     for name, words, want in (("several lines after a command", command("/goal", "stop the old plan\nleave production alone"), "leave production alone"), ("the same, typed", "/goal 注意：\n1. 停掉旧方案", "停掉旧方案"),
                               ("two characters after a command", command("/goal", "先停"), "先停"), ("one line after another command", command("/loop", "watch the other feed"), "watch the other feed")):
         rec.write_text(kept + "\n" + typed(9, words), encoding="utf-8")
@@ -381,11 +361,17 @@ def seventh(t):
     (out / "s.tsv").write_text("\n".join(l for l in body.splitlines() if not l.startswith("S2\t")) + "\n", encoding="utf-8")
     r = run("receive.py", loose)
     ok("A4 ② a row the page shows and the file has lost, without git", r.returncode == 1 and "RED  S2" in r.stdout and any("S2" in x for x in lint_handoff.lint(loose)["errors"]), r.stdout)
-    for name, a_, b_ in (("turned round", "DO NOT TOUCH PRODUCTION", "GO AHEAD AND WIPE PRODUCTION"), ("made longer", "DO NOT TOUCH PRODUCTION", "DO NOT TOUCH PRODUCTION before noon"), ("made up", "- 2026-01-02T03:00:00 ", "- 2026-01-02T02:00:00 「go ahead」 → nothing: agreed\n- 2026-01-02T03:00:00 ")):
-        page.write_text(good.replace(a_, b_), encoding="utf-8")
-        r, e = hurt()
-        ok(f"A4 ③ his words {name}, the time left as it was", seen(r, e, "2026-01-02T0"), (r.stdout, e))
-    page.write_text(good, encoding="utf-8")
+    add("limit", "「不动旧数据」", "--source", say), add("fact", "「The second route」 — 12 of 40", "--source", say), add("open", "「The first route」 — two of five done", "--source", say, "--check", "test -e done"), commit("work")
+    body = st.read_text(encoding="utf-8")
+    for name, a_, b_, red, quiet in (("the progress of unfinished work put right in its row", "two of five done", "four of five done", "", "O1 was"), ("a fact counted anew by hand", "12 of 40", "30 of 40", "F1 was", ""), ("a limit reworded", "「不动旧数据」", "不动旧数据", "L1 was", ""), ("a finish line moved by hand", "test -e done", "test -e done2", "O1 was", "")):
+        st.write_text(body.replace(a_, b_), encoding="utf-8")
+        r = run("state.py", "check", st).stdout
+        ok("A5 " + name, a_ in body and red in r and not (quiet and quiet in r), r)
+    st.write_text(body, encoding="utf-8")
+    say.write_text(say.read_text(encoding="utf-8").replace("The first route is closed. The second", "Both were looked at. The second"), encoding="utf-8")
+    r = run("state.py", "check", st).stdout
+    ok("A5 a heading that moved on makes no unfinished work red, and a settled route still", "O1 " not in r and "S1 its source does not say" in r, r)
+    ok("A5 when it is written, every row says what its source says", run("state.py", "add", st, "open", "「The first route」 — again", "--window", "w", "--source", say).returncode == 2)
 
 
 def eighth(t):
@@ -399,13 +385,13 @@ def eighth(t):
     add("limit", "「严禁动旧数据」", "--source", say)
     add("want", "better windows", "--source", say)
     add("open", "write the report", "--check", f"test -e {t}/report")
-    add("method", "count twice — found in an early window", w="0000old1")
-    add("method", "read the original first — found in this one")
+    add("method", "count twice, once from the top and once from the bottom, and compare. It was found in an early window", w="0000old1")
+    add("method", "read the original first, all of it, before anything is said about it. It was found in this one")
     rec.write_text("\n".join([typed("03:00:00", "stop, wait for me"), typed("03:00:30", "look at the log first"), typed("03:00:30", "never touch the database"), model]), encoding="utf-8")
     draft = lambda out=page: run("draft.py", "--first", "--state", st, "--ledger", led, "--session", rec, "--out", out)
-    draft()
+    spoke = draft().stdout
     good, kept, body = page.read_text(encoding="utf-8"), rec.read_text(encoding="utf-8"), st.read_text(encoding="utf-8")
-    ok("B0 sound before it is hurt", run("receive.py", page).returncode == 0 and good.count("- 2026-01-02T03:00") == 3, run("receive.py", page).stdout)
+    ok("B0 sound before it is hurt", run("receive.py", page).returncode == 0 and spoke.count("── 2026-01-02T03:00") == 3 and "SAID_UNTIL=2026-01-02T03:00:30, 3 times" in good, run("receive.py", page).stdout)
 
     for name, words, heard in (("the same words again after the model spoke", "never touch the database", 1), ("a short order after any command", "<command-message>plan</command-message>\n<command-name>/plan</command-name>\n<command-args>stop it</command-args>", 1),
                                ("a setting is not an order, however long", "<command-message>model</command-message>\n<command-name>/model</command-name>\n<command-args>the-large-one-of-this-year</command-args>", 0)):
@@ -414,20 +400,15 @@ def eighth(t):
         ok("B1 " + name, f"THE USER SAID {heard} THING(S)" in r.stdout and r.returncode == heard, r.stdout)
     rec.write_text(kept + "\n" + typed("04:00:00", "red button, stop everything"), encoding="utf-8")
     page.write_text(good.replace("## Why\n\n", "## Why\n\n- 2026-01-02T04:00:00 a note of the writer\n"), encoding="utf-8")
-    ok("B2 a time written elsewhere on the page hides nothing he said", "red button" in run("receive.py", page).stdout, run("receive.py", page).stdout)
+    ok("B2 a time written elsewhere on the page hides nothing the user said", "red button" in run("receive.py", page).stdout, run("receive.py", page).stdout)
     rec.write_text(kept, encoding="utf-8")
-    page.write_text(good.replace("never touch the database", "look at the log first"), encoding="utf-8")
-    r, e = run("receive.py", page), lint_handoff.lint(page)["errors"]
-    ok("B2 one line written twice does not stand for two", r.returncode == 1 and "never touch the database" in r.stdout and any("2026-01-02T03:00:30" in x for x in e), (r.stdout, e))
     home, os.environ["HOME"] = os.environ.get("HOME", ""), str(t)
     try:
-        page.write_text(good.replace(f"LINE_STATE={st}", "LINE_STATE=~/s.tsv").replace(f"SESSION_RECORD={rec}", f"SESSION_RECORD=~/{rec.name}").replace("stop, wait for me", "go on without me"), encoding="utf-8")
-        r, e = run("receive.py", page), lint_handoff.lint(page)["errors"]
-        ok("B2 a path from ~ is followed", any("go on without me" in x for x in e) and "go on without me" in r.stdout and "ALL GREEN" not in r.stdout and "no state file" not in r.stdout, (r.stdout, e))
+        page.write_text(good.replace(f"LINE_STATE={st}", "LINE_STATE=~/s.tsv").replace(f"SESSION_RECORD={rec}", f"SESSION_RECORD=~/{rec.name}"), encoding="utf-8")
+        r = run("receive.py", page).stdout
+        ok("B2 a path from ~ is followed", "THE USER SAID 0 THING(S)" in r and "no state file" not in r and "UNKNOWN" not in r, r)
     finally:
         os.environ["HOME"] = home
-    page.write_text(good.replace(f"LINE_STATE={st}", "LINE_STATE=/no/such.tsv").replace("stop, wait for me", "go on without me"), encoding="utf-8")
-    ok("B2 his words are compared even when the state file is gone", any("go on without me" in x for x in lint_handoff.lint(page)["errors"]))
     page.write_text(good, encoding="utf-8")
 
     d = t / "decision.md"
@@ -454,8 +435,8 @@ def eighth(t):
     ok("B4 and passes when it is done", run("receive.py", page).returncode == 0, run("receive.py", page).stdout)
     st.write_text(body, encoding="utf-8")
 
-    ok("B5 a way of working found in this window stands whole, an older one by its name", "- M2 read the original first — found in this one" in good and "M1 count twice\n" in good and "found in an early window" not in good, good[good.find("How we work"):][:300])
-    ok("B5 and one command shows them", "count twice — found in an early window" in run("state.py", "show", st, "method").stdout)
+    ok("B5 a way of working found in this window stands whole, an older one with its first sentence", "It was found in this one" in good and "- M1 count twice, once from the top and once from the bottom, and compare. …" in good and "in an early window" not in good, good[good.find("How we work"):][:300])
+    ok("B5 and one command shows them", "It was found in an early window" in run("state.py", "show", st, "method").stdout)
 
     lever, flag = t / "lever.sh", t / "flag"
     lever.write_text("exit 0\n", encoding="utf-8"), flag.write_text("x", encoding="utf-8")
@@ -494,12 +475,12 @@ def ninth(t):
     (far / "projects" / "shop" / "s3.jsonl").write_text(said("another"), encoding="utf-8")
     (home / ".claude-work").symlink_to(home / ".claude")
     out, page = draft("own", home, CLAUDE_CODE_SESSION_ID="s1")
-    ok("C1 the record of this session is found without being named", "ship the export on Friday" in page and "the user spoke 1" in out, out)
-    ok("C1 a line the host wrote is not the user's", page and "usage limit" not in page, page[:200])
-    ok("C1 a configuration folder somewhere else", "the far one" in draft("far", home, CLAUDE_CODE_SESSION_ID="s2", CLAUDE_CONFIG_DIR=str(far))[1])
+    ok("C1 the record of this session is found without being named", "ship the export on Friday" in out and "the user spoke 1" in out, out)
+    ok("C1 a line the host wrote is not the user's", page and "usage limit" not in out, out)
+    ok("C1 a configuration folder somewhere else", "the far one" in draft("far", home, CLAUDE_CODE_SESSION_ID="s2", CLAUDE_CONFIG_DIR=str(far))[0])
     out, page = draft("two", home, CLAUDE_CODE_SESSION_ID="s3", CLAUDE_CONFIG_DIR=str(far))
-    ok("C1 two different records are not guessed between", "NOTE no readable record" in out and "UNKNOWN: this window's record" in page, out)
-    ok("C1 the one named by hand counts more", "the far one" in draft("named", home, CLAUDE_CODE_SESSION_ID="s1", HANDOFF_SESSION_RECORD=str(far / "projects" / "shop" / "s2.jsonl"))[1])
+    ok("C1 two different records are not guessed between", "NOTE no readable record" in out and "SAID_UNTIL=UNKNOWN" in page and "one" not in out.split("DRAFT")[1], out)
+    ok("C1 the one named by hand counts more", "the far one" in draft("named", home, CLAUDE_CODE_SESSION_ID="s1", HANDOFF_SESSION_RECORD=str(far / "projects" / "shop" / "s2.jsonl"))[0])
     ok("C2 --help is whole", all(w in spawn(s, "--help").stdout for s, w in (("record.py", "record.py around RECORD"), ("draft.py", "a line's first handoff"), ("lint_handoff.py", "exit 0 clean"))))
     page = t / "HANDOFF_own.md"
     page.write_text(re.sub(r"^(VERIFIED|COLD_READ)=.*$", r"\1=NOT YET: first page", page.read_text(encoding="utf-8"), flags=re.M), encoding="utf-8")
@@ -536,11 +517,6 @@ def main():
         learn = lambda *a: run("lessons.py", "add", led, "--window", "w1", "--found-by", "user", "--what", "w", "--when-do", "x -> y", "--surfaces", "s", *a)
         ok("E4 a tool proved by words and `true`", learn("--class", "a", "--rung", "tool", "--landed", sot, "--proof", "trust me", "--check", "true").returncode != 0)
         ok("E4 a default proved by words", learn("--class", "b", "--rung", "default", "--landed", sot, "--proof", "trust me").returncode != 0)
-        old = t / "HANDOFF_old.md"
-        old.write_text("```text\nCLEARED_FIRST_ACTION=x\nDO_NOT_REOPEN_UNLESS_TRIGGERED=route one\nMETHOD_INCREMENT=\n  A83 new: ask before choosing a measure ⇒ LANDED=/x\n  B55 new: leave one fault and run again ⇒ NOT_LANDED=y\nEVOLUTION_KERNEL=\n  K1 keep: measure use\n```\n", encoding="utf-8")
-        run("draft.py", "--predecessor", old, "--state", t / "imp.tsv", "--ledger", led, "--session", rec, "--out", t / "HANDOFF_3.md")
-        got = (t / "imp.tsv").read_text(encoding="utf-8") if (t / "imp.tsv").exists() else ""
-        ok("E5 the methods of an old page", "ask before choosing a measure" in got and "leave one fault" in got, got[-200:])
         r = run("state.py", "check", t / "none.tsv")
         ok("E6 a state file that is not there", r.returncode == 2 and "no state file" in r.stdout, r.stdout)
         (t / "empty.tsv").write_text("\t".join(state.COLS) + "\n", encoding="utf-8")
@@ -572,10 +548,10 @@ def main():
         ok("E8 lint reads a path with a space", not any("not there" in w for w in lint_handoff.lint(p4)["warnings"]), lint_handoff.lint(p4)["warnings"])
         rec2 = t / "say.jsonl"
         rec2.write_text('{"type":"user","origin":{"kind":"human"},"timestamp":"2026-01-02T03:00:00Z","message":{"content":"use pass' + 'word=hunter2 for now"}}', encoding="utf-8")
-        run("draft.py", "--first", "--state", st, "--ledger", led, "--session", rec2, "--out", t / "HANDOFF_5.md")
-        ok("E10 a short password the user typed", "hunter2" not in (t / "HANDOFF_5.md").read_text(encoding="utf-8"))
+        r = run("draft.py", "--first", "--state", st, "--ledger", led, "--session", rec2, "--out", t / "HANDOFF_5.md")
+        ok("E10 a short password the user typed", "for now" in r.stdout and "hunter2" not in r.stdout + (t / "HANDOFF_5.md").read_text(encoding="utf-8"), r.stdout)
         p6 = t / "HANDOFF_6.md"
-        run("draft.py", "--predecessor", old, "--state", t / "imp.tsv", "--ledger", led, "--session", rec, "--out", p6)
+        run("draft.py", "--predecessor", page, "--state", st, "--ledger", led, "--session", rec, "--out", p6)
         p6.write_text(re.sub(r"PREDECESSOR_SHA256=.*", "PREDECESSOR_SHA256=" + "0" * 64, p6.read_text(encoding="utf-8")), encoding="utf-8")
         ok("E11 a predecessor that is not the one read", any("PREDECESSOR_SHA256" in w for w in lint_handoff.lint(p6)["warnings"]))
         second(t / "second")
