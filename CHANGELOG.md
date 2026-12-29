@@ -3,6 +3,16 @@
 Versions follow `CARRIER_VERSION`. Earlier versions were developed in a private working copy; this repository
 begins at 2.4.24. Every release here has passed the acceptance run of its time; `README.md` describes the current one.
 
+## 3.0.21 — 2026-12-29
+
+Two faults of 3.0.19, seen on the first real page that was written with it.
+
+- **`receive.py` handed on mistakes that had been taken back.** A lesson that the last session had retired, and the line
+  that retired it, still stood in the list of what went wrong. The next session could have followed advice that was known
+  to be wrong. Retired lessons are left out now, as they already were in the ranking and in the checks.
+- **`FROM_THE_USER` asks for one thing more:** what the user said that points the way the work should go, even as a
+  passing thought. It had asked only for what was decided, corrected or forbidden, and such a thought was lost.
+
 ## 3.0.19 — 2026-12-29
 
 Covers 3.0.16 through 3.0.19; none of these was published before. State files, ledgers and pages of 3.0.15 are read as

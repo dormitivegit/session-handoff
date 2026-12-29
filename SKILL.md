@@ -7,7 +7,7 @@ description: Use when this session must hand its work to a fresh session, model,
 
 <!--
 CONTRACT_VERSION = 3.0
-CARRIER_VERSION = 3.0.19
+CARRIER_VERSION = 3.0.21
 -->
 
 The next window uses the page, not the user. The full record of this window is on disk and can be searched (`record.py`), so write only what steers the next window's work and is not found there.
@@ -37,7 +37,7 @@ This is where the next window gets better, so it comes before the page.
 ## Then the page
 
 1. `python3 $S/draft.py --predecessor OLD --out NEW`. A line's first page: `--first --state STATE --ledger LEDGER`.
-2. It prints what the user said in this window. Pick out what decides, corrects or forbids something, see that each has its row, and name the rows in `FROM_THE_USER`; the rest is left in the record.
+2. It prints what the user said in this window. Pick out what decides, corrects or forbids something or points the way the work should go, even as a passing thought, see that each has its row, and name the rows in `FROM_THE_USER`; the rest is left in the record.
 3. Fill the slots, each says what belongs there, in the language of the user's files.
 4. **One reader, one round.** Give a helper without context only the page's path, with `assets/cold-read-probe.md`; repair its critical gaps once and stop, for a further reading finds as many again. When a finding shakes the approach, change the approach, not the details. Asking for a handoff is asking for this reader; only a refused spawn, quoted, excuses it.
    A second helper goes beside it only for a costly result that nobody else has run: hard to undo, money, runs with nobody watching, a number the user decides from. It gets the goal, the thing that runs, its result and the limits, nothing about where to look, and tries to prove it wrong by running it; a fault or two planted in a copy shows whether it really looked. Reproduce what matters before you act on it.

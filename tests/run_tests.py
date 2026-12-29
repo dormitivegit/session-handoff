@@ -250,6 +250,10 @@ def heard(td):
     r = run("receive.py", page).stdout
     ok("P4 the receiver hears nothing twice", "THE USER SAID 0 THING(S)" in r and "DONE_WHEN" not in r, r)
     ok("P5 and sees what went wrong in the window before, not in others, and no guard as a fault", "WENT WRONG IN THE WINDOW BEFORE, 1" in r and "three orders missing ⇒ before saying done" in r and "wrong folder" not in r and "guard that was built" not in r, r)
+    learn("00000001", "asked what was settled", "asked the user a third time about the venue")
+    run("lessons.py", "retire", led, "--class", "asked what was settled", "--because", "the case was wrong, it had been closed before", "--window", "00000001")
+    r = run("receive.py", page).stdout
+    ok("P5 a fault that was taken back is not handed on, nor the word that took it back", "IN THE WINDOW BEFORE, 1" in r and "about the venue" not in r and "the case was wrong" not in r, r)
     (td / "made_later.md").write_text("x", encoding="utf-8")
     r = run("receive.py", page)
     ok("P6 a finish line that is crossed when the window opens is said, and is not green", r.returncode == 1 and "DONE_WHEN passes already" in r.stdout, r.stdout)
@@ -475,6 +479,7 @@ OFF = [
     ("lint_handoff.py", "NOT_APPLICABLE\\s*:\\s*\\S.{19,}", "NOT_APPLICABLE", "journeys"),
     ("receive.py", "r[\"window\"] == window and ", "", "heard"),
     ("receive.py", " and r[\"found_by\"] != lessons.CLIMB", "", "heard"),
+    ("receive.py", "lessons.live(lessons.load(ledger))", "lessons.load(ledger)", "heard"),
     ("state.py", " or r[\"kind\"] in WHOLE or end == len(text) else", " or end == len(text) else", "heard"),
     ("state.py", "                text = begins(r)\n", "                pass\n", "heard"),
     ("state.py", "    red = [*more, *red]", "    pass", "audit"),

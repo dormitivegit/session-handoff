@@ -119,7 +119,7 @@ git checkout main
   found that shows what the user said after the handoff was written. The nearest, memhole, lists the last prompts of the
   previous session. Checking again is not new: Agentcheckpoint, for one, reruns recorded test commands. None was found
   that also compares decisions with their source.
-- The tests run whole journeys on an invented line of work, then switch off 139 protections one at a time; each time a
+- The tests run whole journeys on an invented line of work, then switch off 140 protections one at a time; each time a
   test has to turn red.
 - It cannot tell whether a check is a good one, or whether what a page says is true. It sees neither mistakes nobody
   wrote down nor files written by commands.

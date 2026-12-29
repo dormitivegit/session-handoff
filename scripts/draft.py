@@ -80,7 +80,7 @@ def build(page, pred, state_path, ledger, record):
         ("NEXT_GATE", slot("the next decision that is not yours")),
         ("NEXT_GATE_AUTHORIZATION", slot("AUTHORIZED, NOT_AUTHORIZED or USER_DECISION_REQUIRED")),
         ("FINAL_AUTHORITY", slot("who decides")),
-        ("FROM_THE_USER", slot("read what the user said in this window (printed with this draft; again: record.py said SESSION_RECORD). What was decided, corrected or forbidden there, as the rows and ledger classes that hold it; write the missing ones first. Or none: and why")),
+        ("FROM_THE_USER", slot("read what the user said in this window (printed with this draft; again: record.py said SESSION_RECORD). What was decided, corrected or forbidden there, or pointed the way the work should go, as the rows and ledger classes that hold it; write the missing ones first. Or none: and why")),
         ("SESSION_RECORD", record or slot("where this window's full record is")), ("SAID_UNTIL", (f"{max(at for at, _ in said)}, {len(said)} times" if said else "NONE") if record else "UNKNOWN: no readable record"),
         ("LINE_STATE", state_path), ("LESSON_LEDGER", f"{ledger} window={window}"),
         ("PREDECESSOR_HANDOFF_ID", str(pred) if pred else "NONE"),
@@ -128,7 +128,7 @@ def main():
     a.out.write_text(text, encoding="utf-8")
     print("DRAFT", a.out, " · ".join(f"{k} {v}" for k, v in n.items()))
     if said:
-        print("WHAT THE USER SAID IN THIS WINDOW. What decides, corrects or forbids something needs its row, as a rule; then FROM_THE_USER names the rows:")
+        print("WHAT THE USER SAID IN THIS WINDOW. What decides, corrects or forbids something, or points the way the work should go, needs its row, as a rule; then FROM_THE_USER names the rows:")
         for at, t in said:
             print(f"── {at} {records.quote(t)}")
     return 0

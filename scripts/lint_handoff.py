@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lessons
 import state
 
-CARRIER_VERSION = "3.0.19"
+CARRIER_VERSION = "3.0.21"
 SECRETS = [re.compile(x) for x in (
     r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----", r"\bAKIA[0-9A-Z]{16}\b", r"\bgh[pousr]_[A-Za-z0-9]{20,}\b", r"\bsk-[A-Za-z0-9_-]{20,}\b",
     r"(?i)\b(?:access[_-]?token|auth[_-]?token|api[_-]?key|secret[_-]?key|client[_-]?secret)\s*[:=]\s*[\"']?[A-Za-z0-9_./+\-=]{8,}",

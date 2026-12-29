@@ -51,7 +51,7 @@ def main():
         print("UNKNOWN whether the user said anything after this page: its record is not here:", record)
     ledger, window = lint_handoff.ledger_of(f.get("LESSON_LEDGER", ""))
     try:
-        wrong = [r for r in lessons.load(ledger) if r["window"] == window and r["found_by"] != lessons.CLIMB] if os.path.isfile(ledger) else []
+        wrong = [r for r in lessons.live(lessons.load(ledger)) if r["window"] == window and r["found_by"] != lessons.CLIMB] if os.path.isfile(ledger) else []
     except (OSError, ValueError) as exc:
         wrong = print("LESSON_LEDGER cannot be read:", exc) or []
     if wrong:
